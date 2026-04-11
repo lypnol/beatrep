@@ -1,9 +1,9 @@
 import { useEffect, useRef } from "react";
+import { playClick } from "./sounds";
 
 export type BeatInfo = {
-  globalBeat: number; // absolute beat index from scheduler start
-  barBeat: number; // 0..3
-  atMs: number; // scheduled wall time
+  globalBeat: number;
+  barBeat: number;
 };
 
 type Options = {
@@ -12,8 +12,9 @@ type Options = {
   onBeat: (info: BeatInfo) => void;
 };
 
-// Drift-corrected setTimeout scheduler. Anchors every beat to an absolute
-// start time so long-term drift stays bounded.
+// Drift-corrected scheduler. Plays audio and schedules the next tick FIRST,
+// before invoking the phase callback, so expensive React state work in the
+// callback can't delay audio timing.
 export function useMetronome({ bpm, running, onBeat }: Options) {
   const onBeatRef = useRef(onBeat);
   onBeatRef.current = onBeat;
@@ -29,16 +30,23 @@ export function useMetronome({ bpm, running, onBeat }: Options) {
 
     const tick = () => {
       if (cancelled) return;
-      const atMs = start + beat * beatMs;
-      onBeatRef.current({
-        globalBeat: beat,
-        barBeat: beat % 4,
-        atMs,
-      });
+      const thisBeat = beat;
       beat++;
+
+      // 1. Schedule next tick immediately — anchored to absolute start time.
       const next = start + beat * beatMs;
       const delay = Math.max(0, next - Date.now());
       timeoutId = setTimeout(tick, delay);
+
+      // 2. Play audio — minimal work, minimal bridge cost.
+      playClick(thisBeat % 4 === 0);
+
+      // 3. Phase logic (may trigger re-renders — fine because next tick
+      //    is already queued).
+      onBeatRef.current({
+        globalBeat: thisBeat,
+        barBeat: thisBeat % 4,
+      });
     };
 
     tick();

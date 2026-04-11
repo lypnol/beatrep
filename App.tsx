@@ -1,3 +1,4 @@
+import { useFonts } from "expo-font";
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -5,26 +6,28 @@ import {
   Dimensions,
   Easing,
   Pressable,
-  SafeAreaView,
   StyleSheet,
   Text,
   View,
 } from "react-native";
+import {
+  SafeAreaProvider,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
 
 import { useMetronome } from "./src/metronome";
 import { Notation } from "./src/notation";
 import {
-  Pattern,
   MatchResult,
+  Pattern,
   expectedOnsetsMs,
   generatePattern,
   matchTaps,
 } from "./src/rhythm";
-import { initSounds, playClick } from "./src/sounds";
+import { initSounds } from "./src/sounds";
 
 const BPM = 100;
 const BEAT_MS = 60000 / BPM;
-const BAR_MS = BEAT_MS * 4;
 
 const C = {
   bg: "#0a0a0f",
@@ -32,9 +35,7 @@ const C = {
   subtle: "#ccc",
   dim: "#555",
   accent: "#4ade80",
-  accentSoft: "rgba(74, 222, 128, 0.35)",
-  accentFaint: "rgba(74, 222, 128, 0.15)",
-  error: "#ff6666",
+  accentFaint: "rgba(74, 222, 128, 0.12)",
   border: "#333",
 };
 
@@ -42,10 +43,13 @@ type Mode = "menu" | "countin" | "ready" | "tap" | "score";
 
 const { width: SCREEN_W } = Dimensions.get("window");
 const NOTATION_W = Math.min(SCREEN_W - 40, 420);
+const CIRCLE_SIZE = 140;
 
 type Ripple = { id: number; anim: Animated.Value };
 
-export default function App() {
+function GameScreen() {
+  const insets = useSafeAreaInsets();
+
   const [mode, setMode] = useState<Mode>("menu");
   const [pattern, setPattern] = useState<Pattern | null>(null);
   const [countNumber, setCountNumber] = useState(0);
@@ -53,241 +57,206 @@ export default function App() {
   const [totalScore, setTotalScore] = useState(0);
   const [roundCount, setRoundCount] = useState(0);
 
-  // Animated values
+  // All Animated values below are OPACITY/TRANSFORM only — native-driver safe.
   const menuFade = useRef(new Animated.Value(1)).current;
   const gameFade = useRef(new Animated.Value(0)).current;
   const countFade = useRef(new Animated.Value(0)).current;
   const notationFade = useRef(new Animated.Value(0)).current;
   const circlePulse = useRef(new Animated.Value(1)).current;
-  const circleGlow = useRef(new Animated.Value(0)).current;
+  const circleActiveOpacity = useRef(new Animated.Value(0)).current;
   const scoreFade = useRef(new Animated.Value(0)).current;
+  // Progress is width — non-native — kept isolated on its own node.
   const progressAnim = useRef(new Animated.Value(0)).current;
 
-  // Ripple pool
   const [ripples, setRipples] = useState<Ripple[]>([]);
   const rippleIdRef = useRef(0);
 
-  // Refs mutated inside scheduler
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const patternRef = useRef<Pattern | null>(null);
   patternRef.current = pattern;
   const barAnchorRef = useRef(0);
   const tapsRef = useRef<number[]>([]);
-  const phaseBeatsRef = useRef(0); // beats elapsed within current phase
+  const phaseBeatsRef = useRef(0);
+  const roundCountRef = useRef(0);
+  const totalScoreRef = useRef(0);
 
-  // Preload sounds once on mount.
   useEffect(() => {
     initSounds();
   }, []);
 
-  // Helper: fade transition
-  const fade = useCallback(
-    (v: Animated.Value, to: number, duration = 180) =>
-      new Promise<void>((resolve) => {
-        Animated.timing(v, {
-          toValue: to,
-          duration,
-          easing: Easing.out(Easing.ease),
-          useNativeDriver: true,
-        }).start(() => resolve());
-      }),
+  const animate = useCallback(
+    (v: Animated.Value, to: number, duration = 180) => {
+      Animated.timing(v, {
+        toValue: to,
+        duration,
+        easing: Easing.out(Easing.ease),
+        useNativeDriver: true,
+      }).start();
+    },
     [],
   );
 
-  // Start game from menu
-  const handleStart = useCallback(async () => {
+  const handleStart = useCallback(() => {
     setLastResult(null);
     setTotalScore(0);
     setRoundCount(0);
+    roundCountRef.current = 0;
+    totalScoreRef.current = 0;
     progressAnim.setValue(0);
     phaseBeatsRef.current = 0;
     setCountNumber(0);
-    await fade(menuFade, 0, 200);
-    setMode("countin");
-    await fade(gameFade, 1, 200);
-  }, [menuFade, gameFade, progressAnim, fade]);
-
-  // Stop game → back to menu
-  const handleStop = useCallback(async () => {
-    await fade(gameFade, 0, 180);
-    setMode("menu");
     setPattern(null);
+    patternRef.current = null;
+    animate(menuFade, 0, 180);
+    setMode("countin");
+    modeRef.current = "countin";
+    animate(gameFade, 1, 220);
+  }, [animate, menuFade, gameFade, progressAnim]);
+
+  const handleStop = useCallback(() => {
+    animate(gameFade, 0, 160);
+    setMode("menu");
+    modeRef.current = "menu";
+    setPattern(null);
+    patternRef.current = null;
     setLastResult(null);
     notationFade.setValue(0);
     scoreFade.setValue(0);
     countFade.setValue(0);
-    circleGlow.setValue(0);
-    await fade(menuFade, 1, 200);
-  }, [gameFade, menuFade, notationFade, scoreFade, countFade, circleGlow, fade]);
+    circleActiveOpacity.setValue(0);
+    circlePulse.setValue(1);
+    animate(menuFade, 1, 200);
+  }, [animate, gameFade, menuFade, notationFade, scoreFade, countFade, circleActiveOpacity, circlePulse]);
 
-  // Advance phase machinery — called each beat
-  const advancePhase = useCallback(
-    (_beatInfo: { atMs: number }) => {
+  // onBeat is called by the metronome with minimal blocking. Keep state work
+  // as lean as possible.
+  const onBeat = useCallback(
+    ({ barBeat }: { globalBeat: number; barBeat: number }) => {
       const m = modeRef.current;
+      if (m === "menu") return;
       phaseBeatsRef.current++;
       const beatsIn = phaseBeatsRef.current;
 
-      // Circle pulse on every beat when in tap phase
+      // Subtle pulse on every beat when tapping
       if (m === "tap") {
         Animated.sequence([
           Animated.timing(circlePulse, {
             toValue: 1.06,
-            duration: 80,
+            duration: 70,
             useNativeDriver: true,
           }),
           Animated.timing(circlePulse, {
             toValue: 1,
-            duration: 160,
+            duration: 140,
             useNativeDriver: true,
           }),
         ]).start();
       }
 
       if (m === "countin") {
-        // Beats 1..4 displayed, then transition to ready.
         if (beatsIn <= 4) {
           setCountNumber(beatsIn);
+          countFade.setValue(0);
           Animated.sequence([
             Animated.timing(countFade, {
               toValue: 1,
-              duration: 90,
+              duration: 80,
               useNativeDriver: true,
             }),
-            Animated.delay(380),
+            Animated.delay(360),
             Animated.timing(countFade, {
               toValue: 0,
-              duration: 90,
+              duration: 100,
               useNativeDriver: true,
             }),
           ]).start();
         }
-        if (beatsIn === 4) {
-          // Next beat starts ready phase
-          setTimeout(() => {
-            const p = generatePattern();
-            setPattern(p);
-            patternRef.current = p;
-            setMode("ready");
-            modeRef.current = "ready";
-            phaseBeatsRef.current = 0;
-            barAnchorRef.current = Date.now();
-            Animated.timing(notationFade, {
-              toValue: 1,
-              duration: 200,
-              useNativeDriver: true,
-            }).start();
-          }, BEAT_MS - 20);
+        if (beatsIn >= 4) {
+          // Transition to ready at the NEXT beat boundary.
+          const p = generatePattern();
+          patternRef.current = p;
+          modeRef.current = "ready";
+          phaseBeatsRef.current = 0;
+          barAnchorRef.current = Date.now() + BEAT_MS;
+          setPattern(p);
+          setMode("ready");
+          animate(notationFade, 1, 180);
         }
         return;
       }
 
       if (m === "ready") {
-        if (beatsIn === 4) {
-          // Next bar: tap phase
-          setTimeout(() => {
-            setMode("tap");
-            modeRef.current = "tap";
-            phaseBeatsRef.current = 0;
-            tapsRef.current = [];
-            barAnchorRef.current = Date.now();
-            Animated.timing(circleGlow, {
-              toValue: 1,
-              duration: 180,
-              useNativeDriver: false,
-            }).start();
-          }, BEAT_MS - 20);
+        if (beatsIn >= 4) {
+          modeRef.current = "tap";
+          phaseBeatsRef.current = 0;
+          tapsRef.current = [];
+          barAnchorRef.current = Date.now() + BEAT_MS;
+          setMode("tap");
+          animate(circleActiveOpacity, 1, 180);
         }
         return;
       }
 
       if (m === "tap") {
-        if (beatsIn === 4) {
-          // Evaluate taps, switch to score
-          setTimeout(() => {
-            const p = patternRef.current;
-            if (!p) return;
-            const expected = expectedOnsetsMs(p, BEAT_MS);
-            const result = matchTaps(expected, tapsRef.current);
-            setLastResult(result);
-            setRoundCount((r) => r + 1);
-            setTotalScore((prev) => {
-              const n = roundCount + 1;
-              const next = (prev * (n - 1) + result.score) / n;
-              Animated.timing(progressAnim, {
-                toValue: next / 100,
-                duration: 400,
-                easing: Easing.out(Easing.ease),
-                useNativeDriver: false,
-              }).start();
-              return next;
-            });
-            setMode("score");
-            modeRef.current = "score";
-            phaseBeatsRef.current = 0;
-            barAnchorRef.current = Date.now();
-            Animated.parallel([
-              Animated.timing(circleGlow, {
-                toValue: 0,
-                duration: 160,
-                useNativeDriver: false,
-              }),
-              Animated.timing(notationFade, {
-                toValue: 0.25,
-                duration: 200,
-                useNativeDriver: true,
-              }),
-              Animated.timing(scoreFade, {
-                toValue: 1,
-                duration: 200,
-                useNativeDriver: true,
-              }),
-            ]).start();
-          }, BEAT_MS - 20);
+        if (beatsIn >= 4) {
+          const p = patternRef.current;
+          if (!p) return;
+          const expected = expectedOnsetsMs(p, BEAT_MS);
+          const result = matchTaps(expected, tapsRef.current);
+
+          roundCountRef.current += 1;
+          const n = roundCountRef.current;
+          totalScoreRef.current =
+            (totalScoreRef.current * (n - 1) + result.score) / n;
+          const next = totalScoreRef.current;
+
+          setLastResult(result);
+          setRoundCount(n);
+          setTotalScore(next);
+
+          Animated.timing(progressAnim, {
+            toValue: next / 100,
+            duration: 400,
+            easing: Easing.out(Easing.ease),
+            useNativeDriver: false,
+          }).start();
+
+          modeRef.current = "score";
+          phaseBeatsRef.current = 0;
+          setMode("score");
+          animate(circleActiveOpacity, 0, 160);
+          animate(notationFade, 0.3, 180);
+          animate(scoreFade, 1, 180);
         }
         return;
       }
 
       if (m === "score") {
-        if (beatsIn === 4) {
-          // New round — generate new pattern, go back to ready
-          setTimeout(() => {
-            const p = generatePattern();
-            setPattern(p);
-            patternRef.current = p;
-            setLastResult(null);
-            setMode("ready");
-            modeRef.current = "ready";
-            phaseBeatsRef.current = 0;
-            barAnchorRef.current = Date.now();
-            Animated.parallel([
-              Animated.timing(scoreFade, {
-                toValue: 0,
-                duration: 160,
-                useNativeDriver: true,
-              }),
-              Animated.timing(notationFade, {
-                toValue: 1,
-                duration: 200,
-                useNativeDriver: true,
-              }),
-            ]).start();
-          }, BEAT_MS - 20);
+        if (beatsIn >= 4) {
+          const p = generatePattern();
+          patternRef.current = p;
+          modeRef.current = "ready";
+          phaseBeatsRef.current = 0;
+          barAnchorRef.current = Date.now() + BEAT_MS;
+          setLastResult(null);
+          setPattern(p);
+          setMode("ready");
+          animate(scoreFade, 0, 160);
+          animate(notationFade, 1, 180);
         }
         return;
       }
     },
-    [circlePulse, circleGlow, countFade, notationFade, scoreFade, progressAnim, roundCount],
-  );
-
-  // Metronome tick callback
-  const onBeat = useCallback(
-    (info: { globalBeat: number; barBeat: number; atMs: number }) => {
-      if (modeRef.current === "menu") return;
-      playClick(info.barBeat === 0);
-      advancePhase(info);
-    },
-    [advancePhase],
+    [
+      animate,
+      circlePulse,
+      circleActiveOpacity,
+      countFade,
+      notationFade,
+      scoreFade,
+      progressAnim,
+    ],
   );
 
   useMetronome({
@@ -296,13 +265,10 @@ export default function App() {
     onBeat,
   });
 
-  // Tap handling
   const handleTap = useCallback(() => {
     if (modeRef.current !== "tap") return;
-    const now = Date.now();
-    tapsRef.current.push(now - barAnchorRef.current);
+    tapsRef.current.push(Date.now() - barAnchorRef.current);
 
-    // Spawn a ripple
     const id = rippleIdRef.current++;
     const anim = new Animated.Value(0);
     setRipples((r) => [...r, { id, anim }]);
@@ -322,20 +288,11 @@ export default function App() {
     return "Ready";
   }, [mode, lastResult]);
 
-  const circleBorder = circleGlow.interpolate({
-    inputRange: [0, 1],
-    outputRange: [C.dim, C.accent],
-  });
-  const circleBg = circleGlow.interpolate({
-    inputRange: [0, 1],
-    outputRange: ["rgba(255,255,255,0.02)", C.accentFaint],
-  });
-
   return (
-    <SafeAreaView style={styles.root}>
+    <View style={styles.root}>
       <StatusBar style="light" />
 
-      {/* Menu overlay */}
+      {/* Menu */}
       <Animated.View
         pointerEvents={mode === "menu" ? "auto" : "none"}
         style={[styles.fill, styles.center, { opacity: menuFade }]}
@@ -347,13 +304,17 @@ export default function App() {
         </Pressable>
       </Animated.View>
 
-      {/* Game overlay */}
+      {/* Game */}
       <Animated.View
         pointerEvents={mode === "menu" ? "none" : "auto"}
         style={[styles.fill, { opacity: gameFade }]}
       >
-        {/* Top bar */}
-        <View style={styles.topBar}>
+        <View
+          style={[
+            styles.topBar,
+            { paddingTop: insets.top + 10, paddingLeft: insets.left + 14, paddingRight: insets.right + 14 },
+          ]}
+        >
           <Pressable onPress={handleStop} style={styles.stopBtn}>
             <Text style={styles.stopText}>Stop</Text>
           </Pressable>
@@ -377,27 +338,21 @@ export default function App() {
           </View>
         </View>
 
-        {/* Center content */}
         <View style={styles.center}>
-          {/* Countdown */}
           {mode === "countin" && (
             <Animated.Text style={[styles.countNumber, { opacity: countFade }]}>
               {countNumber || ""}
             </Animated.Text>
           )}
 
-          {/* Notation */}
           {pattern && mode !== "countin" && (
             <Animated.View style={{ opacity: notationFade }}>
               <Notation pattern={pattern} width={NOTATION_W} color={C.text} />
             </Animated.View>
           )}
 
-          {/* Score popup */}
           {mode === "score" && lastResult && (
-            <Animated.View
-              style={[styles.scoreBox, { opacity: scoreFade }]}
-            >
+            <Animated.View style={[styles.scoreBox, { opacity: scoreFade }]}>
               <Text style={styles.scoreLabel}>round</Text>
               <Text style={styles.scoreValue}>{lastResult.score}%</Text>
               <Text style={styles.scoreDetail}>
@@ -408,8 +363,7 @@ export default function App() {
           )}
         </View>
 
-        {/* Tap circle */}
-        <View style={styles.circleWrap}>
+        <View style={[styles.circleWrap, { paddingBottom: insets.bottom + 40 }]}>
           <View style={styles.rippleContainer} pointerEvents="none">
             {ripples.map((r) => (
               <Animated.View
@@ -436,14 +390,20 @@ export default function App() {
           </View>
           <Animated.View
             style={[
-              styles.circle,
-              {
-                borderColor: circleBorder as unknown as string,
-                backgroundColor: circleBg as unknown as string,
-                transform: [{ scale: circlePulse }],
-              },
+              styles.circleBase,
+              { transform: [{ scale: circlePulse }] },
             ]}
           >
+            {/* Idle ring */}
+            <View style={[styles.circleLayer, styles.circleIdle]} />
+            {/* Active ring fades in on top */}
+            <Animated.View
+              style={[
+                styles.circleLayer,
+                styles.circleActive,
+                { opacity: circleActiveOpacity },
+              ]}
+            />
             <Pressable
               onPress={handleTap}
               style={styles.circleTouch}
@@ -461,11 +421,25 @@ export default function App() {
           </Animated.View>
         </View>
       </Animated.View>
-    </SafeAreaView>
+    </View>
   );
 }
 
-const CIRCLE_SIZE = 140;
+export default function App() {
+  const [fontsLoaded] = useFonts({
+    BravuraText: require("./assets/fonts/BravuraText.otf"),
+  });
+
+  if (!fontsLoaded) {
+    return <View style={styles.root} />;
+  }
+
+  return (
+    <SafeAreaProvider>
+      <GameScreen />
+    </SafeAreaProvider>
+  );
+}
 
 const styles = StyleSheet.create({
   root: {
@@ -508,9 +482,7 @@ const styles = StyleSheet.create({
   topBar: {
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 16,
-    paddingTop: 8,
-    paddingBottom: 4,
+    paddingBottom: 6,
     gap: 12,
   },
   stopBtn: {
@@ -579,30 +551,41 @@ const styles = StyleSheet.create({
   circleWrap: {
     alignItems: "center",
     justifyContent: "center",
-    paddingBottom: 40,
-    height: CIRCLE_SIZE + 60,
+    height: CIRCLE_SIZE + 80,
   },
   rippleContainer: {
     ...StyleSheet.absoluteFillObject,
     alignItems: "center",
     justifyContent: "center",
-    top: 0,
   },
   ripple: {
     position: "absolute",
+    bottom: 40,
     width: CIRCLE_SIZE,
     height: CIRCLE_SIZE,
     borderRadius: CIRCLE_SIZE / 2,
     borderWidth: 2,
     borderColor: C.accent,
   },
-  circle: {
+  circleBase: {
     width: CIRCLE_SIZE,
     height: CIRCLE_SIZE,
-    borderRadius: CIRCLE_SIZE / 2,
-    borderWidth: 2,
     alignItems: "center",
     justifyContent: "center",
+  },
+  circleLayer: {
+    ...StyleSheet.absoluteFillObject,
+    borderRadius: CIRCLE_SIZE / 2,
+  },
+  circleIdle: {
+    borderWidth: 2,
+    borderColor: C.dim,
+    backgroundColor: "rgba(255,255,255,0.02)",
+  },
+  circleActive: {
+    borderWidth: 2,
+    borderColor: C.accent,
+    backgroundColor: C.accentFaint,
   },
   circleTouch: {
     width: "100%",

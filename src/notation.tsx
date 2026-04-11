@@ -7,52 +7,48 @@ type Props = {
   color: string;
 };
 
-// Unicode music glyphs (SMP). iOS system font renders these well in most
-// recent versions.
-function glyph(el: Element): string {
-  if (el.isRest) {
-    switch (el.kind) {
-      case "whole":
-        return "\u{1D13B}"; // 𝄻
-      case "half":
-        return "\u{1D13C}"; // 𝄼
-      case "dotted-quarter":
-      case "quarter":
-        return "\u{1D13D}"; // 𝄽
-      case "dotted-eighth":
-      case "eighth":
-      case "triplet-eighth":
-        return "\u{1D13E}"; // 𝄾
-      case "sixteenth":
-      case "sextuplet":
-        return "\u{1D13F}"; // 𝄿
-    }
-  }
-  switch (el.kind) {
-    case "whole":
-      return "\u{1D15D}"; // 𝅝
-    case "half":
-      return "\u{1D15E}"; // 𝅗𝅥
-    case "dotted-quarter":
-    case "quarter":
-      return "\u{1D15F}"; // 𝅘𝅥
-    case "dotted-eighth":
-    case "eighth":
-    case "triplet-eighth":
-      return "\u{1D160}"; // 𝅘𝅥𝅮
-    case "sixteenth":
-    case "sextuplet":
-      return "\u{1D161}"; // 𝅘𝅥𝅯
-  }
-}
+// SMuFL PUA codepoints (Bravura / BravuraText).
+// These are composite glyphs (notehead + stem + flag), rendered inline.
+const NOTE: Record<string, string> = {
+  whole: "\uE1D2", // noteWhole
+  half: "\uE1D3", // noteHalfUp
+  "dotted-quarter": "\uE1D5",
+  quarter: "\uE1D5", // noteQuarterUp
+  "dotted-eighth": "\uE1D7",
+  eighth: "\uE1D7", // note8thUp
+  sixteenth: "\uE1D9", // note16thUp
+  "triplet-eighth": "\uE1D7",
+  sextuplet: "\uE1D9",
+};
 
-function isDotted(kind: Element["kind"]) {
-  return kind === "dotted-quarter" || kind === "dotted-eighth";
+const REST: Record<string, string> = {
+  whole: "\uE4E3",
+  half: "\uE4E4",
+  "dotted-quarter": "\uE4E5",
+  quarter: "\uE4E5",
+  "dotted-eighth": "\uE4E6",
+  eighth: "\uE4E6",
+  sixteenth: "\uE4E7",
+  "triplet-eighth": "\uE4E6",
+  sextuplet: "\uE4E7",
+};
+
+const AUGMENTATION_DOT = "\uE1E7";
+
+function glyph(el: Element): string {
+  const base = el.isRest ? REST[el.kind] : NOTE[el.kind];
+  const dotted = el.kind === "dotted-quarter" || el.kind === "dotted-eighth";
+  return dotted ? base + AUGMENTATION_DOT : base;
 }
 
 type Block =
   | { type: "single"; el: Element }
-  | { type: "group"; kind: "triplet" | "sextuplet"; elements: Element[]; ticks: number };
+  | {
+      type: "group";
+      kind: "triplet" | "sextuplet";
+      elements: Element[];
+      ticks: number;
+    };
 
 function groupElements(els: Element[]): Block[] {
   const out: Block[] = [];
@@ -87,10 +83,7 @@ export function Notation({ pattern, width, color }: Props) {
         if (b.type === "single") {
           return (
             <View key={i} style={[styles.cell, { flex }]}>
-              <Text style={[styles.note, { color }]}>
-                {glyph(b.el)}
-                {isDotted(b.el.kind) && !b.el.isRest ? "·" : ""}
-              </Text>
+              <Text style={[styles.note, { color }]}>{glyph(b.el)}</Text>
             </View>
           );
         }
@@ -116,33 +109,41 @@ export function Notation({ pattern, width, color }: Props) {
 const styles = StyleSheet.create({
   row: {
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "flex-end",
     justifyContent: "space-between",
+    height: 120,
   },
   cell: {
     alignItems: "center",
-    justifyContent: "center",
+    justifyContent: "flex-end",
+    height: "100%",
   },
   note: {
-    fontSize: 56,
-    lineHeight: 72,
+    fontFamily: "BravuraText",
+    fontSize: 72,
+    lineHeight: 96,
     textAlign: "center",
+    includeFontPadding: false,
   },
   group: {
     alignItems: "center",
     justifyContent: "flex-end",
+    height: "100%",
   },
   groupLabel: {
-    fontSize: 14,
+    fontFamily: "System",
+    fontSize: 12,
     fontWeight: "600",
-    marginBottom: -4,
+    marginBottom: -6,
   },
   groupRow: {
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "flex-end",
+    alignSelf: "stretch",
   },
   groupCell: {
     flex: 1,
     alignItems: "center",
+    justifyContent: "flex-end",
   },
 });
