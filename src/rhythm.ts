@@ -15,20 +15,24 @@ export type ElementKind =
   | "triplet-eighth"
   | "sextuplet";
 
+export type GroupKind =
+  | "triplet"
+  | "sextuplet"
+  | "beam-eighth"
+  | "beam-sixteenth";
+
 export type Element = {
   kind: ElementKind;
   ticks: number;
   startTick: number;
   isRest: boolean;
-  // When an element is part of a tuplet group, groupId marks consecutive
-  // elements that should be bracketed together in notation.
   groupId?: number;
-  groupKind?: "triplet" | "sextuplet";
+  groupKind?: GroupKind;
 };
 
 export type Pattern = { elements: Element[] };
 
-const REST_PROB = 0.3;
+const REST_PROB = 0.25;
 
 function rand() {
   return Math.random();
@@ -44,64 +48,102 @@ function pick<T>(choices: Array<[T, number]>): T {
   return choices[choices.length - 1][0];
 }
 
-type BeatSubPattern = Array<{ kind: ElementKind; ticks: number; group?: "triplet" | "sextuplet" }>;
+type SubPattern = {
+  elements: Array<{ kind: ElementKind; ticks: number }>;
+  groupKind?: GroupKind;
+};
 
-const BEAT_SUB_PATTERNS: Array<[BeatSubPattern, number]> = [
-  [[{ kind: "quarter", ticks: 24 }], 4],
+const BEAT_SUB_PATTERNS: Array<[SubPattern, number]> = [
+  [{ elements: [{ kind: "quarter", ticks: 24 }] }, 5],
   [
-    [
-      { kind: "eighth", ticks: 12 },
-      { kind: "eighth", ticks: 12 },
-    ],
-    4,
+    {
+      elements: [
+        { kind: "eighth", ticks: 12 },
+        { kind: "eighth", ticks: 12 },
+      ],
+      groupKind: "beam-eighth",
+    },
+    5,
   ],
   [
-    [
-      { kind: "sixteenth", ticks: 6 },
-      { kind: "sixteenth", ticks: 6 },
-      { kind: "sixteenth", ticks: 6 },
-      { kind: "sixteenth", ticks: 6 },
-    ],
+    {
+      elements: [
+        { kind: "sixteenth", ticks: 6 },
+        { kind: "sixteenth", ticks: 6 },
+        { kind: "sixteenth", ticks: 6 },
+        { kind: "sixteenth", ticks: 6 },
+      ],
+      groupKind: "beam-sixteenth",
+    },
+    3,
+  ],
+  [
+    {
+      elements: [
+        { kind: "dotted-eighth", ticks: 18 },
+        { kind: "sixteenth", ticks: 6 },
+      ],
+    },
     2,
   ],
   [
-    [
-      { kind: "dotted-eighth", ticks: 18 },
-      { kind: "sixteenth", ticks: 6 },
-    ],
-    2,
+    {
+      elements: [
+        { kind: "triplet-eighth", ticks: 8 },
+        { kind: "triplet-eighth", ticks: 8 },
+        { kind: "triplet-eighth", ticks: 8 },
+      ],
+      groupKind: "triplet",
+    },
+    3,
   ],
   [
-    [
-      { kind: "triplet-eighth", ticks: 8, group: "triplet" },
-      { kind: "triplet-eighth", ticks: 8, group: "triplet" },
-      { kind: "triplet-eighth", ticks: 8, group: "triplet" },
-    ],
-    2,
-  ],
-  [
-    [
-      { kind: "sextuplet", ticks: 4, group: "sextuplet" },
-      { kind: "sextuplet", ticks: 4, group: "sextuplet" },
-      { kind: "sextuplet", ticks: 4, group: "sextuplet" },
-      { kind: "sextuplet", ticks: 4, group: "sextuplet" },
-      { kind: "sextuplet", ticks: 4, group: "sextuplet" },
-      { kind: "sextuplet", ticks: 4, group: "sextuplet" },
-    ],
+    {
+      elements: [
+        { kind: "sextuplet", ticks: 4 },
+        { kind: "sextuplet", ticks: 4 },
+        { kind: "sextuplet", ticks: 4 },
+        { kind: "sextuplet", ticks: 4 },
+        { kind: "sextuplet", ticks: 4 },
+        { kind: "sextuplet", ticks: 4 },
+      ],
+      groupKind: "sextuplet",
+    },
     1,
   ],
 ];
 
+function emitSubPattern(
+  tick: number,
+  elements: Element[],
+  sub: SubPattern,
+  gidCounter: { v: number },
+): number {
+  const gid = sub.groupKind ? ++gidCounter.v : undefined;
+  let t = tick;
+  for (const e of sub.elements) {
+    elements.push({
+      kind: e.kind,
+      ticks: e.ticks,
+      startTick: t,
+      isRest: rand() < REST_PROB,
+      groupId: gid,
+      groupKind: sub.groupKind,
+    });
+    t += e.ticks;
+  }
+  return t;
+}
+
 function tryGeneratePattern(): Pattern {
   const elements: Element[] = [];
+  const gid = { v: 0 };
   let tick = 0;
-  let groupCounter = 0;
 
   while (tick < BAR_TICKS) {
     const remaining = BAR_TICKS - tick;
 
-    // Occasionally emit a spanning note.
-    if (remaining === BAR_TICKS && rand() < 0.05) {
+    if (remaining >= 96 && tick === 0 && rand() < 0.04) {
       elements.push({
         kind: "whole",
         ticks: 96,
@@ -111,7 +153,7 @@ function tryGeneratePattern(): Pattern {
       tick += 96;
       continue;
     }
-    if (remaining >= 48 && tick % 24 === 0 && rand() < 0.15) {
+    if (remaining >= 48 && tick % 24 === 0 && rand() < 0.12) {
       elements.push({
         kind: "half",
         ticks: 48,
@@ -121,7 +163,7 @@ function tryGeneratePattern(): Pattern {
       tick += 48;
       continue;
     }
-    if (remaining >= 36 && tick % 24 === 0 && rand() < 0.1) {
+    if (remaining >= 36 && tick % 24 === 0 && rand() < 0.08) {
       elements.push({
         kind: "dotted-quarter",
         ticks: 36,
@@ -132,28 +174,14 @@ function tryGeneratePattern(): Pattern {
       continue;
     }
 
-    // Fill one beat with a sub-pattern.
     const sub = pick(BEAT_SUB_PATTERNS);
-    const needsGroup = sub.some((e) => e.group);
-    const gid = needsGroup ? ++groupCounter : undefined;
-    for (const e of sub) {
-      elements.push({
-        kind: e.kind,
-        ticks: e.ticks,
-        startTick: tick,
-        isRest: rand() < REST_PROB,
-        groupId: e.group ? gid : undefined,
-        groupKind: e.group,
-      });
-      tick += e.ticks;
-    }
+    tick = emitSubPattern(tick, elements, sub, gid);
   }
 
   return { elements };
 }
 
 export function generatePattern(): Pattern {
-  // Try up to 10 times to get a pattern with at least 2 notes.
   for (let i = 0; i < 10; i++) {
     const p = tryGeneratePattern();
     const noteCount = p.elements.filter((e) => !e.isRest).length;
@@ -162,8 +190,6 @@ export function generatePattern(): Pattern {
   return tryGeneratePattern();
 }
 
-// Convert a pattern to expected onset times (ms from bar start) for non-rest
-// elements, at the given beat duration.
 export function expectedOnsetsMs(pattern: Pattern, beatMs: number): number[] {
   const out: number[] = [];
   for (const e of pattern.elements) {
@@ -174,7 +200,7 @@ export function expectedOnsetsMs(pattern: Pattern, beatMs: number): number[] {
 }
 
 export type MatchResult = {
-  score: number; // 0-100
+  score: number;
   matched: number;
   expected: number;
   extraTaps: number;
@@ -185,7 +211,13 @@ const TAP_WINDOW_MS = 180;
 
 export function matchTaps(expected: number[], taps: number[]): MatchResult {
   if (expected.length === 0) {
-    return { score: 100, matched: 0, expected: 0, extraTaps: taps.length, avgErrorMs: 0 };
+    return {
+      score: 100,
+      matched: 0,
+      expected: 0,
+      extraTaps: taps.length,
+      avgErrorMs: 0,
+    };
   }
 
   const usedTap = new Array(taps.length).fill(false);

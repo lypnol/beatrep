@@ -24,7 +24,7 @@ import {
   generatePattern,
   matchTaps,
 } from "./src/rhythm";
-import { initSounds } from "./src/sounds";
+import { getMetronomeTime, initSounds } from "./src/sounds";
 
 const BPM = 100;
 const BEAT_MS = 60000 / BPM;
@@ -75,7 +75,8 @@ function GameScreen() {
   modeRef.current = mode;
   const patternRef = useRef<Pattern | null>(null);
   patternRef.current = pattern;
-  const barAnchorRef = useRef(0);
+  // Bar anchor in metronome-time (ms since metronome started).
+  const barAnchorMetroRef = useRef(0);
   const tapsRef = useRef<number[]>([]);
   const phaseBeatsRef = useRef(0);
   const roundCountRef = useRef(0);
@@ -132,11 +133,14 @@ function GameScreen() {
   // onBeat is called by the metronome with minimal blocking. Keep state work
   // as lean as possible.
   const onBeat = useCallback(
-    ({ barBeat }: { globalBeat: number; barBeat: number }) => {
+    ({ globalBeat }: { globalBeat: number; barBeat: number }) => {
       const m = modeRef.current;
       if (m === "menu") return;
       phaseBeatsRef.current++;
       const beatsIn = phaseBeatsRef.current;
+      // Next beat's absolute metro time — used as the anchor when we flip
+      // into a new bar on the following tick.
+      const nextBarAnchor = (globalBeat + 1) * BEAT_MS;
 
       // Subtle pulse on every beat when tapping
       if (m === "tap") {
@@ -173,12 +177,11 @@ function GameScreen() {
           ]).start();
         }
         if (beatsIn >= 4) {
-          // Transition to ready at the NEXT beat boundary.
           const p = generatePattern();
           patternRef.current = p;
           modeRef.current = "ready";
           phaseBeatsRef.current = 0;
-          barAnchorRef.current = Date.now() + BEAT_MS;
+          barAnchorMetroRef.current = nextBarAnchor;
           setPattern(p);
           setMode("ready");
           animate(notationFade, 1, 180);
@@ -191,7 +194,7 @@ function GameScreen() {
           modeRef.current = "tap";
           phaseBeatsRef.current = 0;
           tapsRef.current = [];
-          barAnchorRef.current = Date.now() + BEAT_MS;
+          barAnchorMetroRef.current = nextBarAnchor;
           setMode("tap");
           animate(circleActiveOpacity, 1, 180);
         }
@@ -224,6 +227,7 @@ function GameScreen() {
 
           modeRef.current = "score";
           phaseBeatsRef.current = 0;
+          barAnchorMetroRef.current = nextBarAnchor;
           setMode("score");
           animate(circleActiveOpacity, 0, 160);
           animate(notationFade, 0.3, 180);
@@ -238,7 +242,7 @@ function GameScreen() {
           patternRef.current = p;
           modeRef.current = "ready";
           phaseBeatsRef.current = 0;
-          barAnchorRef.current = Date.now() + BEAT_MS;
+          barAnchorMetroRef.current = nextBarAnchor;
           setLastResult(null);
           setPattern(p);
           setMode("ready");
@@ -267,7 +271,7 @@ function GameScreen() {
 
   const handleTap = useCallback(() => {
     if (modeRef.current !== "tap") return;
-    tapsRef.current.push(Date.now() - barAnchorRef.current);
+    tapsRef.current.push(getMetronomeTime() - barAnchorMetroRef.current);
 
     const id = rippleIdRef.current++;
     const anim = new Animated.Value(0);

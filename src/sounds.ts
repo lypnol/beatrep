@@ -1,52 +1,49 @@
-import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from "expo-audio";
+import {
+  createAudioPlayer,
+  setAudioModeAsync,
+  type AudioPlayer,
+} from "expo-audio";
 
-const clickSource = require("../assets/sounds/click.wav");
-const accentSource = require("../assets/sounds/click-accent.wav");
+const barSource = require("../assets/sounds/bar-100bpm.wav");
 
-type PoolEntry = { player: AudioPlayer };
-
-// Keep a small pool of players per sound so rapid-fire clicks don't collide.
-const POOL_SIZE = 4;
-
-let clickPool: PoolEntry[] = [];
-let accentPool: PoolEntry[] = [];
-let clickIdx = 0;
-let accentIdx = 0;
+let barPlayer: AudioPlayer | null = null;
+let startMs = 0;
+let playing = false;
 let initialized = false;
 
 export async function initSounds() {
   if (initialized) return;
   initialized = true;
 
-  await setAudioModeAsync({
+  // Sync: create the player immediately so startMetronome works even if
+  // setAudioModeAsync resolves later.
+  barPlayer = createAudioPlayer(barSource);
+  barPlayer.loop = true;
+
+  setAudioModeAsync({
     playsInSilentMode: true,
     allowsRecording: false,
     shouldPlayInBackground: false,
-  });
-
-  for (let i = 0; i < POOL_SIZE; i++) {
-    clickPool.push({ player: createAudioPlayer(clickSource) });
-    accentPool.push({ player: createAudioPlayer(accentSource) });
-  }
+  }).catch(() => {});
 }
 
-export function playClick(accent: boolean) {
-  if (!initialized) return;
-  const pool = accent ? accentPool : clickPool;
-  const idx = accent ? accentIdx++ % POOL_SIZE : clickIdx++ % POOL_SIZE;
-  const { player } = pool[idx];
-  try {
-    player.seekTo(0);
-    player.play();
-  } catch {
-    // ignore
-  }
+export function startMetronome() {
+  if (!barPlayer) return;
+  barPlayer.seekTo(0);
+  barPlayer.play();
+  startMs = Date.now();
+  playing = true;
 }
 
-export function disposeSounds() {
-  for (const { player } of clickPool) player.release();
-  for (const { player } of accentPool) player.release();
-  clickPool = [];
-  accentPool = [];
-  initialized = false;
+export function stopMetronome() {
+  if (barPlayer) barPlayer.pause();
+  playing = false;
+}
+
+// Absolute elapsed time (ms) since the metronome last started.
+// Anchored to JS wall-clock; actual audio drives the sound, JS just
+// computes which beat we *should* be showing now.
+export function getMetronomeTime(): number {
+  if (!playing) return 0;
+  return Date.now() - startMs;
 }
