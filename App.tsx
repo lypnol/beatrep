@@ -415,36 +415,37 @@ function GameScreen() {
 
         {/* Tap circle */}
         <View style={[styles.circleWrap, { paddingBottom: insets.bottom + 40 }]}>
-          <View style={styles.rippleContainer} pointerEvents="none">
-            {ripples.map((r) => (
-              <Animated.View
-                key={r.id}
-                style={[
-                  styles.ripple,
-                  {
-                    opacity: r.anim.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [0.55, 0],
-                    }),
-                    transform: [
-                      {
-                        scale: r.anim.interpolate({
-                          inputRange: [0, 1],
-                          outputRange: [1, 1.9],
-                        }),
-                      },
-                    ],
-                  },
-                ]}
-              />
-            ))}
-          </View>
           <Animated.View
             style={[
               styles.circleBase,
               { transform: [{ scale: circlePulse }] },
             ]}
           >
+            {/* Ripples — inside circleBase so they expand from center */}
+            <View style={styles.rippleContainer} pointerEvents="none">
+              {ripples.map((r) => (
+                <Animated.View
+                  key={r.id}
+                  style={[
+                    styles.ripple,
+                    {
+                      opacity: r.anim.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [0.55, 0],
+                      }),
+                      transform: [
+                        {
+                          scale: r.anim.interpolate({
+                            inputRange: [0, 1],
+                            outputRange: [1, 1.9],
+                          }),
+                        },
+                      ],
+                    },
+                  ]}
+                />
+              ))}
+            </View>
             {/* Background fill */}
             <View style={[styles.circleLayer, styles.circleBg]} />
 
@@ -626,7 +627,6 @@ const styles = StyleSheet.create({
   },
   ripple: {
     position: "absolute",
-    bottom: 40,
     width: CIRCLE_SIZE,
     height: CIRCLE_SIZE,
     borderRadius: CIRCLE_SIZE / 2,

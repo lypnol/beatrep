@@ -119,6 +119,19 @@ function emitSubPattern(
   sub: SubPattern,
   gidCounter: { v: number },
 ): number {
+  // Rest is decided per-beat: either the whole beat is a rest (emitted as a
+  // single quarter rest) or every element in the sub-pattern is a note. This
+  // prevents ugly mixed rest/note beamed groups.
+  if (rand() < REST_PROB) {
+    elements.push({
+      kind: "quarter",
+      ticks: 24,
+      startTick: tick,
+      isRest: true,
+    });
+    return tick + 24;
+  }
+
   const gid = sub.groupKind ? ++gidCounter.v : undefined;
   let t = tick;
   for (const e of sub.elements) {
@@ -126,7 +139,7 @@ function emitSubPattern(
       kind: e.kind,
       ticks: e.ticks,
       startTick: t,
-      isRest: rand() < REST_PROB,
+      isRest: false,
       groupId: gid,
       groupKind: sub.groupKind,
     });
