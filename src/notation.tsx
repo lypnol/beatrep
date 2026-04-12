@@ -1,7 +1,9 @@
 import { StyleSheet, Text, View } from "react-native";
 import Svg, {
+  Circle,
   Ellipse,
   G,
+  Path,
   Rect,
   Text as SvgText,
 } from "react-native-svg";
@@ -13,19 +15,114 @@ type Props = {
   color: string;
 };
 
-// SMuFL PUA codepoints (Bravura / BravuraText) for standalone glyphs.
-const NOTE: Record<string, string> = {
-  whole: "\uE1D2",
-  half: "\uE1D3",
-  "dotted-quarter": "\uE1D5",
-  quarter: "\uE1D5",
-  "dotted-eighth": "\uE1D7",
-  eighth: "\uE1D7",
-  sixteenth: "\uE1D9",
-  "triplet-eighth": "\uE1D7",
-  sextuplet: "\uE1D9",
-};
-const REST: Record<string, string> = {
+// ----- Constants shared by all SVG note rendering -----
+
+const CANVAS_H = 100;
+const BASELINE_Y = 72;
+const STEM_H = 44;
+const BEAM_Y = BASELINE_Y - STEM_H;
+const BEAM_THICK = 4;
+const BEAM_GAP = 3.5;
+const NH_RX = 6.5;
+const NH_RY = 4.8;
+const STEM_W = 1.6;
+
+// ----- Helpers -----
+
+function isFilled(kind: string): boolean {
+  return kind !== "whole" && kind !== "half";
+}
+
+function hasStem(kind: string): boolean {
+  return kind !== "whole";
+}
+
+function flagCount(kind: string): number {
+  if (kind === "eighth" || kind === "dotted-eighth" || kind === "triplet-eighth")
+    return 1;
+  if (kind === "sixteenth" || kind === "sextuplet") return 2;
+  return 0;
+}
+
+function isDotted(kind: string): boolean {
+  return kind === "dotted-quarter" || kind === "dotted-eighth";
+}
+
+// ----- Single note (SVG) -----
+
+function NoteGlyph({
+  el,
+  width: w,
+  color,
+}: {
+  el: Element;
+  width: number;
+  color: string;
+}) {
+  if (el.isRest) {
+    return <RestGlyph kind={el.kind} color={color} />;
+  }
+
+  const cx = w / 2;
+  const stemTopY = BEAM_Y;
+  const stemRightX = cx + NH_RX - STEM_W / 2;
+  const filled = isFilled(el.kind);
+  const stem = hasStem(el.kind);
+  const flags = flagCount(el.kind);
+  const dot = isDotted(el.kind);
+
+  return (
+    <Svg width={w} height={CANVAS_H}>
+      {/* Notehead */}
+      <G transform={`translate(${cx} ${BASELINE_Y}) rotate(-20)`}>
+        <Ellipse
+          cx={0}
+          cy={0}
+          rx={NH_RX}
+          ry={NH_RY}
+          fill={filled ? color : "none"}
+          stroke={color}
+          strokeWidth={filled ? 0 : 1.8}
+        />
+      </G>
+      {/* Stem */}
+      {stem && (
+        <Rect
+          x={stemRightX}
+          y={stemTopY}
+          width={STEM_W}
+          height={BASELINE_Y - stemTopY}
+          fill={color}
+        />
+      )}
+      {/* Flags */}
+      {flags >= 1 && (
+        <Path
+          d={`M ${stemRightX + STEM_W} ${stemTopY} C ${stemRightX + 5} ${stemTopY + 12}, ${stemRightX + 13} ${stemTopY + 10}, ${stemRightX + 10} ${stemTopY + 22}`}
+          stroke={color}
+          strokeWidth={2.2}
+          fill="none"
+        />
+      )}
+      {flags >= 2 && (
+        <Path
+          d={`M ${stemRightX + STEM_W} ${stemTopY + 9} C ${stemRightX + 5} ${stemTopY + 21}, ${stemRightX + 13} ${stemTopY + 19}, ${stemRightX + 10} ${stemTopY + 31}`}
+          stroke={color}
+          strokeWidth={2.2}
+          fill="none"
+        />
+      )}
+      {/* Augmentation dot */}
+      {dot && (
+        <Circle cx={cx + NH_RX + 7} cy={BASELINE_Y - 2} r={2.2} fill={color} />
+      )}
+    </Svg>
+  );
+}
+
+// ----- Rest (BravuraText via Text) -----
+
+const REST_GLYPH: Record<string, string> = {
   whole: "\uE4E3",
   half: "\uE4E4",
   "dotted-quarter": "\uE4E5",
@@ -36,22 +133,113 @@ const REST: Record<string, string> = {
   "triplet-eighth": "\uE4E6",
   sextuplet: "\uE4E7",
 };
-const AUG_DOT = "\uE1E7";
 
-function glyph(el: Element): string {
-  const base = el.isRest ? REST[el.kind] : NOTE[el.kind];
-  const dotted = el.kind === "dotted-quarter" || el.kind === "dotted-eighth";
-  return dotted ? base + AUG_DOT : base;
+function RestGlyph({ kind, color }: { kind: string; color: string }) {
+  return (
+    <View style={styles.restWrap}>
+      <Text style={[styles.restText, { color }]}>{REST_GLYPH[kind] ?? "\uE4E5"}</Text>
+    </View>
+  );
 }
+
+// ----- Beamed group (SVG) -----
+
+function beamCountForKind(kind: GroupKind): number {
+  return kind === "beam-sixteenth" || kind === "sextuplet" ? 2 : 1;
+}
+
+function BeamedGroup({
+  elements,
+  width: w,
+  color,
+  kind,
+}: {
+  elements: Element[];
+  width: number;
+  color: string;
+  kind: GroupKind;
+}) {
+  const n = elements.length;
+  const positions = elements.map((_, i) => ((i + 0.5) / n) * w);
+  const beams = beamCountForKind(kind);
+  const showLabel = kind === "triplet" || kind === "sextuplet";
+  const label = kind === "triplet" ? "3" : "6";
+  const stemX = (p: number) => p + NH_RX - STEM_W / 2;
+  const beamBottom = BEAM_Y + beams * BEAM_THICK + (beams - 1) * BEAM_GAP;
+
+  return (
+    <Svg width={w} height={CANVAS_H}>
+      {showLabel && (
+        <SvgText
+          x={w / 2}
+          y={BEAM_Y - 6}
+          fill={color}
+          fontSize={12}
+          fontWeight="bold"
+          textAnchor="middle"
+        >
+          {label}
+        </SvgText>
+      )}
+
+      {/* Beams */}
+      {Array.from({ length: beams }).map((_, bi) => (
+        <Rect
+          key={`b${bi}`}
+          x={stemX(positions[0]) - STEM_W / 2}
+          y={BEAM_Y + bi * (BEAM_THICK + BEAM_GAP)}
+          width={stemX(positions[n - 1]) - stemX(positions[0]) + STEM_W}
+          height={BEAM_THICK}
+          fill={color}
+        />
+      ))}
+
+      {/* Stems */}
+      {positions.map((x, i) => (
+        <Rect
+          key={`s${i}`}
+          x={stemX(x) - STEM_W / 2}
+          y={beamBottom}
+          width={STEM_W}
+          height={BASELINE_Y - beamBottom}
+          fill={color}
+        />
+      ))}
+
+      {/* Noteheads / rest placeholders */}
+      {positions.map((x, i) => {
+        const el = elements[i];
+        if (el.isRest) {
+          return (
+            <Rect
+              key={`r${i}`}
+              x={x - 4}
+              y={BASELINE_Y - 3}
+              width={8}
+              height={6}
+              fill={color}
+              opacity={0.45}
+            />
+          );
+        }
+        return (
+          <G
+            key={`n${i}`}
+            transform={`translate(${x} ${BASELINE_Y}) rotate(-20)`}
+          >
+            <Ellipse cx={0} cy={0} rx={NH_RX} ry={NH_RY} fill={color} />
+          </G>
+        );
+      })}
+    </Svg>
+  );
+}
+
+// ----- Grouping -----
 
 type Block =
   | { type: "single"; el: Element }
-  | {
-      type: "group";
-      kind: GroupKind;
-      elements: Element[];
-      ticks: number;
-    };
+  | { type: "group"; kind: GroupKind; elements: Element[]; ticks: number };
 
 function groupElements(els: Element[]): Block[] {
   const out: Block[] = [];
@@ -76,118 +264,6 @@ function groupElements(els: Element[]): Block[] {
   return out;
 }
 
-// ----- Beamed group rendering (react-native-svg) -----
-
-const GROUP_HEIGHT = 110;
-const BASELINE_Y = 80; // notehead vertical center
-const STEM_HEIGHT = 46;
-const BEAM_Y = BASELINE_Y - STEM_HEIGHT;
-const BEAM_THICKNESS = 4.5;
-const BEAM_GAP = 3.2;
-const NOTEHEAD_RX = 6.8;
-const NOTEHEAD_RY = 5.0;
-const STEM_WIDTH = 1.8;
-
-function beamCount(kind: GroupKind): number {
-  return kind === "beam-sixteenth" || kind === "sextuplet" ? 2 : 1;
-}
-
-function BeamedGroup({
-  elements,
-  width,
-  color,
-  kind,
-}: {
-  elements: Element[];
-  width: number;
-  color: string;
-  kind: GroupKind;
-}) {
-  const n = elements.length;
-  const positions = elements.map((_, i) => ((i + 0.5) / n) * width);
-  const beams = beamCount(kind);
-  const showLabel = kind === "triplet" || kind === "sextuplet";
-  const label = kind === "triplet" ? "3" : "6";
-
-  // Stem right-edge x for beam endpoints
-  const stemX = (p: number) => p + NOTEHEAD_RX - STEM_WIDTH / 2;
-
-  const beamBottom = BEAM_Y + beams * BEAM_THICKNESS + (beams - 1) * BEAM_GAP;
-
-  return (
-    <Svg width={width} height={GROUP_HEIGHT}>
-      {showLabel && (
-        <SvgText
-          x={width / 2}
-          y={BEAM_Y - 8}
-          fill={color}
-          fontSize={12}
-          fontWeight="bold"
-          textAnchor="middle"
-        >
-          {label}
-        </SvgText>
-      )}
-
-      {/* Beam bars across all stems */}
-      {Array.from({ length: beams }).map((_, bi) => (
-        <Rect
-          key={`beam-${bi}`}
-          x={stemX(positions[0]) - STEM_WIDTH / 2}
-          y={BEAM_Y + bi * (BEAM_THICKNESS + BEAM_GAP)}
-          width={stemX(positions[n - 1]) - stemX(positions[0]) + STEM_WIDTH}
-          height={BEAM_THICKNESS}
-          fill={color}
-        />
-      ))}
-
-      {/* Stems */}
-      {positions.map((x, i) => (
-        <Rect
-          key={`stem-${i}`}
-          x={stemX(x) - STEM_WIDTH / 2}
-          y={beamBottom}
-          width={STEM_WIDTH}
-          height={BASELINE_Y - beamBottom}
-          fill={color}
-        />
-      ))}
-
-      {/* Noteheads — handle rests by swapping to a small square placeholder */}
-      {positions.map((x, i) => {
-        const el = elements[i];
-        if (el.isRest) {
-          return (
-            <Rect
-              key={`rest-${i}`}
-              x={x - 4}
-              y={BASELINE_Y - 3}
-              width={8}
-              height={6}
-              fill={color}
-              opacity={0.5}
-            />
-          );
-        }
-        return (
-          <G
-            key={`nh-${i}`}
-            transform={`translate(${x} ${BASELINE_Y}) rotate(-20)`}
-          >
-            <Ellipse
-              cx={0}
-              cy={0}
-              rx={NOTEHEAD_RX}
-              ry={NOTEHEAD_RY}
-              fill={color}
-            />
-          </G>
-        );
-      })}
-    </Svg>
-  );
-}
-
 // ----- Main component -----
 
 export function Notation({ pattern, width, color }: Props) {
@@ -200,12 +276,16 @@ export function Notation({ pattern, width, color }: Props) {
         if (b.type === "single") {
           return (
             <View key={i} style={[styles.cell, { flex }]}>
-              <Text style={[styles.note, { color }]}>{glyph(b.el)}</Text>
+              <NoteGlyph
+                el={b.el}
+                width={Math.max(36, flex * width)}
+                color={color}
+              />
             </View>
           );
         }
         return (
-          <View key={i} style={[styles.groupCell, { flex }]}>
+          <View key={i} style={[styles.cell, { flex }]}>
             <BeamedGroup
               elements={b.elements}
               width={Math.max(60, flex * width)}
@@ -224,22 +304,22 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "flex-end",
     justifyContent: "space-between",
-    height: GROUP_HEIGHT,
+    height: CANVAS_H,
   },
   cell: {
     alignItems: "center",
     justifyContent: "flex-end",
     height: "100%",
   },
-  groupCell: {
+  restWrap: {
+    height: CANVAS_H,
     alignItems: "center",
-    justifyContent: "flex-end",
-    height: "100%",
+    justifyContent: "center",
   },
-  note: {
+  restText: {
     fontFamily: "BravuraText",
-    fontSize: 72,
-    lineHeight: 96,
+    fontSize: 56,
+    lineHeight: 72,
     textAlign: "center",
     includeFontPadding: false,
   },

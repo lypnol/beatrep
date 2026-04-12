@@ -39,7 +39,7 @@ function writeWav(path, samples) {
   buf.writeUInt32LE(byteLen, 40);
   for (let i = 0; i < int16.length; i++) buf.writeInt16LE(int16[i], 44 + i * 2);
   writeFileSync(path, buf);
-  console.log("wrote", path, `(${buf.length} bytes)`);
+  console.log("wrote", path, `(${buf.length} bytes, ${(samples.length / SR).toFixed(1)}s)`);
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -49,8 +49,8 @@ mkdirSync(outDir, { recursive: true });
 const BPM = 100;
 const BEAT_MS = 60000 / BPM;
 const BAR_MS = BEAT_MS * 4;
+const NUM_BARS = 16; // ~38.4 seconds — loop gap only once per ~38s
 
-// Click envelopes — short, punchy
 const clickLen = Math.floor((SR * 55) / 1000);
 const accentClick = makeClick({
   durationSamples: clickLen,
@@ -65,20 +65,18 @@ const softClick = makeClick({
   amp: 0.75,
 });
 
-// --- Single-bar loop (used for the metronome itself) ----------------
-// 4 beats with accent on beat 1, perfectly silent between clicks so
-// looping sits exactly on beat 1 of the next bar.
-const barLen = Math.floor((SR * BAR_MS) / 1000);
-const bar = new Float32Array(barLen);
-for (let beat = 0; beat < 4; beat++) {
-  const startSample = Math.floor((SR * beat * BEAT_MS) / 1000);
-  const click = beat === 0 ? accentClick : softClick;
-  for (let i = 0; i < click.length && startSample + i < barLen; i++) {
-    bar[startSample + i] += click[i];
+// Multi-bar loop
+const totalMs = BAR_MS * NUM_BARS;
+const totalSamples = Math.floor((SR * totalMs) / 1000);
+const loop = new Float32Array(totalSamples);
+for (let bar = 0; bar < NUM_BARS; bar++) {
+  for (let beat = 0; beat < 4; beat++) {
+    const beatMs = bar * BAR_MS + beat * BEAT_MS;
+    const startSample = Math.floor((SR * beatMs) / 1000);
+    const click = beat === 0 ? accentClick : softClick;
+    for (let i = 0; i < click.length && startSample + i < totalSamples; i++) {
+      loop[startSample + i] += click[i];
+    }
   }
 }
-writeWav(resolve(outDir, "bar-100bpm.wav"), bar);
-
-// Legacy single clicks (kept for possible UI cues — small files, fine)
-writeWav(resolve(outDir, "click.wav"), softClick);
-writeWav(resolve(outDir, "click-accent.wav"), accentClick);
+writeWav(resolve(outDir, "bar-100bpm.wav"), loop);
