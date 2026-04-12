@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import {
   getMetronomeTime,
+  isMetronomePlaying,
   startMetronome,
   stopMetronome,
 } from "./sounds";
@@ -36,6 +37,12 @@ export function useMetronome({ bpm, running, onBeat }: Options) {
 
     const poll = () => {
       if (cancelled) return;
+      // Wait until the native player has actually started before firing
+      // any beats — otherwise we'd fire beat 0 before the click is heard.
+      if (!isMetronomePlaying()) {
+        timeoutId = setTimeout(poll, 12);
+        return;
+      }
       const t = getMetronomeTime();
       const beat = Math.floor(t / beatMs);
       while (lastBeat < beat) {
