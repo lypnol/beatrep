@@ -62,10 +62,8 @@ function GameScreen() {
   const [lastResult, setLastResult] = useState<MatchResult | null>(null);
   const [avgScore, setAvgScore] = useState(0);
   const [attemptCount, setAttemptCount] = useState(0);
+  const [restartKey, setRestartKey] = useState(0);
 
-  // All Animated values below use native driver (opacity/transform) EXCEPT
-  // arcOffset (SVG strokeDashoffset) and progressAnim (width). Those two are
-  // isolated on their own nodes so they don't conflict with native-driven ones.
   const menuFade = useRef(new Animated.Value(1)).current;
   const gameFade = useRef(new Animated.Value(0)).current;
   const countFade = useRef(new Animated.Value(0)).current;
@@ -104,8 +102,7 @@ function GameScreen() {
     [],
   );
 
-  // --- Pulse scheduler: fires precisely at each beat via pre-computed
-  //     setTimeout delay, independent of the polling-based onBeat callback.
+  // --- Pulse scheduler: pre-computes delay to next beat from audio clock.
   useEffect(() => {
     if (mode !== "tap") {
       circlePulse.setValue(1);
@@ -140,7 +137,10 @@ function GameScreen() {
     };
   }, [mode, circlePulse]);
 
-  // --- Enter ready helper (shared between countin→ready and tap→ready)
+  // --- Enter ready: show countdown "4" immediately, start arc depletion.
+  //     Countdown advances on each subsequent beat: 3, 2, 1. Transition to
+  //     tap happens on the 4th beat callback, when "1" has been visible for
+  //     one full beat already.
   const enterReady = useCallback(
     (nextBarAnchor: number) => {
       modeRef.current = "ready";
@@ -148,11 +148,10 @@ function GameScreen() {
       barAnchorMetroRef.current = nextBarAnchor;
       setMode("ready");
       setReadyCountdown(4);
-      // Reset arc to full, then start a smooth 4-beat depletion
       arcOffset.setValue(0);
       Animated.timing(arcOffset, {
         toValue: ARC_CIRCUMFERENCE,
-        duration: 4 * BEAT_MS - 60,
+        duration: 4 * BEAT_MS,
         easing: Easing.linear,
         useNativeDriver: false,
       }).start();
@@ -160,7 +159,11 @@ function GameScreen() {
     [arcOffset],
   );
 
-  const handleStart = useCallback(() => {
+  // --- Reset all game state (shared by handleStart and handleNext).
+  const resetGame = useCallback(() => {
+    const p = generatePattern();
+    setPattern(p);
+    patternRef.current = p;
     setLastResult(null);
     setAvgScore(0);
     setAttemptCount(0);
@@ -169,54 +172,36 @@ function GameScreen() {
     progressAnim.setValue(0);
     phaseBeatsRef.current = 0;
     setCountNumber(0);
-    const p = generatePattern();
-    setPattern(p);
-    patternRef.current = p;
-    animate(menuFade, 0, 180);
-    setMode("countin");
-    modeRef.current = "countin";
-    animate(gameFade, 1, 220);
-  }, [animate, menuFade, gameFade, progressAnim]);
-
-  const handleStop = useCallback(() => {
-    animate(gameFade, 0, 160);
-    setMode("menu");
-    modeRef.current = "menu";
-    setPattern(null);
-    patternRef.current = null;
-    setLastResult(null);
     notationFade.setValue(0);
     countFade.setValue(0);
     circleActiveOpacity.setValue(0);
     circlePulse.setValue(1);
     arcOffset.setValue(ARC_CIRCUMFERENCE);
-    progressAnim.setValue(0);
+  }, [progressAnim, notationFade, countFade, circleActiveOpacity, circlePulse, arcOffset]);
+
+  const handleStart = useCallback(() => {
+    resetGame();
+    animate(menuFade, 0, 180);
+    setMode("countin");
+    modeRef.current = "countin";
+    animate(gameFade, 1, 220);
+    setRestartKey((k) => k + 1);
+  }, [resetGame, animate, menuFade, gameFade]);
+
+  const handleStop = useCallback(() => {
+    animate(gameFade, 0, 160);
+    setMode("menu");
+    modeRef.current = "menu";
+    resetGame();
     animate(menuFade, 1, 200);
-  }, [
-    animate,
-    gameFade,
-    menuFade,
-    notationFade,
-    countFade,
-    circleActiveOpacity,
-    circlePulse,
-    arcOffset,
-    progressAnim,
-  ]);
+  }, [resetGame, animate, gameFade, menuFade]);
 
   const handleNext = useCallback(() => {
-    const p = generatePattern();
-    setPattern(p);
-    patternRef.current = p;
-    setLastResult(null);
-    setAttemptCount(0);
-    setAvgScore(0);
-    attemptCountRef.current = 0;
-    avgScoreRef.current = 0;
-    progressAnim.setValue(0);
-    animate(notationFade, 0.3, 80);
-    setTimeout(() => animate(notationFade, 1, 160), 100);
-  }, [animate, notationFade, progressAnim]);
+    resetGame();
+    setMode("countin");
+    modeRef.current = "countin";
+    setRestartKey((k) => k + 1);
+  }, [resetGame]);
 
   const onBeat = useCallback(
     ({ globalBeat }: { globalBeat: number; barBeat: number }) => {
@@ -252,10 +237,12 @@ function GameScreen() {
       }
 
       if (m === "ready") {
-        // Update countdown number: 4→3→2→1
-        if (beatsIn >= 1 && beatsIn <= 4) {
-          setReadyCountdown(5 - beatsIn);
-        }
+        // Countdown advances on each beat. "4" was set at enterReady (before
+        // the first beat), so here we step through 3 → 2 → 1.
+        if (beatsIn === 1) setReadyCountdown(3);
+        if (beatsIn === 2) setReadyCountdown(2);
+        if (beatsIn === 3) setReadyCountdown(1);
+
         if (beatsIn >= 4) {
           modeRef.current = "tap";
           phaseBeatsRef.current = 0;
@@ -304,6 +291,7 @@ function GameScreen() {
   useMetronome({
     bpm: BPM,
     running: mode !== "menu",
+    restartKey,
     onBeat,
   });
 
@@ -421,7 +409,7 @@ function GameScreen() {
               { transform: [{ scale: circlePulse }] },
             ]}
           >
-            {/* Ripples — inside circleBase so they expand from center */}
+            {/* Ripples */}
             <View style={styles.rippleContainer} pointerEvents="none">
               {ripples.map((r) => (
                 <Animated.View
@@ -446,15 +434,13 @@ function GameScreen() {
                 />
               ))}
             </View>
-            {/* Background fill */}
+
             <View style={[styles.circleLayer, styles.circleBg]} />
 
-            {/* Idle dim border — visible during countin */}
             {mode === "countin" && (
               <View style={[styles.circleLayer, styles.circleIdle]} />
             )}
 
-            {/* Countdown arc — visible during ready */}
             {mode === "ready" && (
               <Svg
                 width={CIRCLE_SIZE}
@@ -477,7 +463,6 @@ function GameScreen() {
               </Svg>
             )}
 
-            {/* Active glow — fades in during tap */}
             <Animated.View
               style={[
                 styles.circleLayer,

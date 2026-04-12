@@ -14,14 +14,11 @@ export type BeatInfo = {
 type Options = {
   bpm: number;
   running: boolean;
+  restartKey: number;
   onBeat: (info: BeatInfo) => void;
 };
 
-// Audio-driven metronome. The native audio player is the actual clock — it
-// plays a looping bar-of-clicks WAV without any JS involvement, so audio
-// regularity is unaffected by JS thread load. JS polls elapsed time to
-// detect beat boundaries and fires the phase callback.
-export function useMetronome({ bpm, running, onBeat }: Options) {
+export function useMetronome({ bpm, running, restartKey, onBeat }: Options) {
   const onBeatRef = useRef(onBeat);
   onBeatRef.current = onBeat;
 
@@ -37,8 +34,6 @@ export function useMetronome({ bpm, running, onBeat }: Options) {
 
     const poll = () => {
       if (cancelled) return;
-      // Wait until the native player has actually started before firing
-      // any beats — otherwise we'd fire beat 0 before the click is heard.
       if (!isMetronomePlaying()) {
         timeoutId = setTimeout(poll, 12);
         return;
@@ -62,5 +57,5 @@ export function useMetronome({ bpm, running, onBeat }: Options) {
       if (timeoutId) clearTimeout(timeoutId);
       stopMetronome();
     };
-  }, [bpm, running]);
+  }, [bpm, running, restartKey]);
 }
