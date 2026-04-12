@@ -1,6 +1,6 @@
 import { useFonts } from "expo-font";
 import { StatusBar } from "expo-status-bar";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Animated,
   Dimensions,
@@ -14,6 +14,7 @@ import {
   SafeAreaProvider,
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
+import Svg, { Circle as SvgCircle } from "react-native-svg";
 
 import { useMetronome } from "./src/metronome";
 import { Notation } from "./src/notation";
@@ -44,6 +45,10 @@ type Mode = "menu" | "countin" | "ready" | "tap";
 const { width: SCREEN_W } = Dimensions.get("window");
 const NOTATION_W = Math.min(SCREEN_W - 40, 420);
 const CIRCLE_SIZE = 140;
+const ARC_R = CIRCLE_SIZE / 2 - 2;
+const ARC_CIRCUMFERENCE = 2 * Math.PI * ARC_R;
+
+const AnimatedSvgCircle = Animated.createAnimatedComponent(SvgCircle);
 
 type Ripple = { id: number; anim: Animated.Value };
 
@@ -53,18 +58,21 @@ function GameScreen() {
   const [mode, setMode] = useState<Mode>("menu");
   const [pattern, setPattern] = useState<Pattern | null>(null);
   const [countNumber, setCountNumber] = useState(0);
+  const [readyCountdown, setReadyCountdown] = useState(4);
   const [lastResult, setLastResult] = useState<MatchResult | null>(null);
   const [avgScore, setAvgScore] = useState(0);
   const [attemptCount, setAttemptCount] = useState(0);
 
-  // Animated values — all opacity/transform only (native driver safe).
+  // All Animated values below use native driver (opacity/transform) EXCEPT
+  // arcOffset (SVG strokeDashoffset) and progressAnim (width). Those two are
+  // isolated on their own nodes so they don't conflict with native-driven ones.
   const menuFade = useRef(new Animated.Value(1)).current;
   const gameFade = useRef(new Animated.Value(0)).current;
   const countFade = useRef(new Animated.Value(0)).current;
   const notationFade = useRef(new Animated.Value(0)).current;
   const circlePulse = useRef(new Animated.Value(1)).current;
   const circleActiveOpacity = useRef(new Animated.Value(0)).current;
-  // Progress — width interpolation, non-native, kept on its own node.
+  const arcOffset = useRef(new Animated.Value(ARC_CIRCUMFERENCE)).current;
   const progressAnim = useRef(new Animated.Value(0)).current;
 
   const [ripples, setRipples] = useState<Ripple[]>([]);
@@ -96,6 +104,62 @@ function GameScreen() {
     [],
   );
 
+  // --- Pulse scheduler: fires precisely at each beat via pre-computed
+  //     setTimeout delay, independent of the polling-based onBeat callback.
+  useEffect(() => {
+    if (mode !== "tap") {
+      circlePulse.setValue(1);
+      return;
+    }
+    let cancelled = false;
+    const schedule = () => {
+      if (cancelled) return;
+      const t = getMetronomeTime();
+      const nextBeat = (Math.floor(t / BEAT_MS) + 1) * BEAT_MS;
+      const delay = Math.max(0, nextBeat - t);
+      setTimeout(() => {
+        if (cancelled) return;
+        Animated.sequence([
+          Animated.timing(circlePulse, {
+            toValue: 1.06,
+            duration: 70,
+            useNativeDriver: true,
+          }),
+          Animated.timing(circlePulse, {
+            toValue: 1,
+            duration: 140,
+            useNativeDriver: true,
+          }),
+        ]).start();
+        schedule();
+      }, delay);
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, circlePulse]);
+
+  // --- Enter ready helper (shared between countin→ready and tap→ready)
+  const enterReady = useCallback(
+    (nextBarAnchor: number) => {
+      modeRef.current = "ready";
+      phaseBeatsRef.current = 0;
+      barAnchorMetroRef.current = nextBarAnchor;
+      setMode("ready");
+      setReadyCountdown(4);
+      // Reset arc to full, then start a smooth 4-beat depletion
+      arcOffset.setValue(0);
+      Animated.timing(arcOffset, {
+        toValue: ARC_CIRCUMFERENCE,
+        duration: 4 * BEAT_MS - 60,
+        easing: Easing.linear,
+        useNativeDriver: false,
+      }).start();
+    },
+    [arcOffset],
+  );
+
   const handleStart = useCallback(() => {
     setLastResult(null);
     setAvgScore(0);
@@ -125,6 +189,7 @@ function GameScreen() {
     countFade.setValue(0);
     circleActiveOpacity.setValue(0);
     circlePulse.setValue(1);
+    arcOffset.setValue(ARC_CIRCUMFERENCE);
     progressAnim.setValue(0);
     animate(menuFade, 1, 200);
   }, [
@@ -135,6 +200,7 @@ function GameScreen() {
     countFade,
     circleActiveOpacity,
     circlePulse,
+    arcOffset,
     progressAnim,
   ]);
 
@@ -148,7 +214,6 @@ function GameScreen() {
     attemptCountRef.current = 0;
     avgScoreRef.current = 0;
     progressAnim.setValue(0);
-    // Notation refreshes via state — give a quick flash.
     animate(notationFade, 0.3, 80);
     setTimeout(() => animate(notationFade, 1, 160), 100);
   }, [animate, notationFade, progressAnim]);
@@ -160,21 +225,6 @@ function GameScreen() {
       phaseBeatsRef.current++;
       const beatsIn = phaseBeatsRef.current;
       const nextBarAnchor = (globalBeat + 1) * BEAT_MS;
-
-      if (m === "tap") {
-        Animated.sequence([
-          Animated.timing(circlePulse, {
-            toValue: 1.06,
-            duration: 70,
-            useNativeDriver: true,
-          }),
-          Animated.timing(circlePulse, {
-            toValue: 1,
-            duration: 140,
-            useNativeDriver: true,
-          }),
-        ]).start();
-      }
 
       if (m === "countin") {
         if (beatsIn <= 4) {
@@ -195,16 +245,17 @@ function GameScreen() {
           ]).start();
         }
         if (beatsIn >= 4) {
-          modeRef.current = "ready";
-          phaseBeatsRef.current = 0;
-          barAnchorMetroRef.current = nextBarAnchor;
-          setMode("ready");
+          enterReady(nextBarAnchor);
           animate(notationFade, 1, 180);
         }
         return;
       }
 
       if (m === "ready") {
+        // Update countdown number: 4→3→2→1
+        if (beatsIn >= 1 && beatsIn <= 4) {
+          setReadyCountdown(5 - beatsIn);
+        }
         if (beatsIn >= 4) {
           modeRef.current = "tap";
           phaseBeatsRef.current = 0;
@@ -218,7 +269,6 @@ function GameScreen() {
 
       if (m === "tap") {
         if (beatsIn >= 4) {
-          // Evaluate taps.
           const p = patternRef.current;
           if (p) {
             const expected = expectedOnsetsMs(p, BEAT_MS);
@@ -242,17 +292,13 @@ function GameScreen() {
             }).start();
           }
 
-          // Back to ready with SAME pattern.
-          modeRef.current = "ready";
-          phaseBeatsRef.current = 0;
-          barAnchorMetroRef.current = nextBarAnchor;
-          setMode("ready");
+          enterReady(nextBarAnchor);
           animate(circleActiveOpacity, 0, 160);
         }
         return;
       }
     },
-    [animate, circlePulse, circleActiveOpacity, countFade, notationFade, progressAnim],
+    [animate, circleActiveOpacity, countFade, notationFade, progressAnim, enterReady],
   );
 
   useMetronome({
@@ -278,11 +324,12 @@ function GameScreen() {
     });
   }, []);
 
-  const circleLabel = useMemo(() => {
-    if (mode === "tap") return "Tap";
-    if (lastResult) return `${lastResult.score}%`;
-    return "Ready";
-  }, [mode, lastResult]);
+  const circleLabel =
+    mode === "tap"
+      ? "Tap"
+      : mode === "ready"
+        ? String(readyCountdown)
+        : "";
 
   return (
     <View style={styles.root}>
@@ -358,7 +405,6 @@ function GameScreen() {
             </Animated.View>
           )}
 
-          {/* Last result detail — positioned absolutely so it doesn't push notation */}
           {lastResult && mode === "ready" && (
             <Text style={styles.resultDetail}>
               {lastResult.matched}/{lastResult.expected} hits · avg ±
@@ -399,7 +445,38 @@ function GameScreen() {
               { transform: [{ scale: circlePulse }] },
             ]}
           >
-            <View style={[styles.circleLayer, styles.circleIdle]} />
+            {/* Background fill */}
+            <View style={[styles.circleLayer, styles.circleBg]} />
+
+            {/* Idle dim border — visible during countin */}
+            {mode === "countin" && (
+              <View style={[styles.circleLayer, styles.circleIdle]} />
+            )}
+
+            {/* Countdown arc — visible during ready */}
+            {mode === "ready" && (
+              <Svg
+                width={CIRCLE_SIZE}
+                height={CIRCLE_SIZE}
+                style={StyleSheet.absoluteFill}
+              >
+                <AnimatedSvgCircle
+                  cx={CIRCLE_SIZE / 2}
+                  cy={CIRCLE_SIZE / 2}
+                  r={ARC_R}
+                  stroke={C.accent}
+                  strokeWidth={2.5}
+                  fill="none"
+                  strokeDasharray={`${ARC_CIRCUMFERENCE}`}
+                  strokeDashoffset={arcOffset}
+                  strokeLinecap="round"
+                  rotation={-90}
+                  origin={`${CIRCLE_SIZE / 2}, ${CIRCLE_SIZE / 2}`}
+                />
+              </Svg>
+            )}
+
+            {/* Active glow — fades in during tap */}
             <Animated.View
               style={[
                 styles.circleLayer,
@@ -407,6 +484,7 @@ function GameScreen() {
                 { opacity: circleActiveOpacity },
               ]}
             />
+
             <Pressable
               onPress={handleTap}
               style={styles.circleTouch}
@@ -415,8 +493,7 @@ function GameScreen() {
               <Text
                 style={[
                   styles.circleText,
-                  mode === "tap" && { color: C.accent },
-                  mode === "ready" && lastResult && { color: C.accent },
+                  (mode === "tap" || mode === "ready") && { color: C.accent },
                 ]}
               >
                 {circleLabel}
@@ -566,10 +643,12 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
     borderRadius: CIRCLE_SIZE / 2,
   },
+  circleBg: {
+    backgroundColor: "rgba(255,255,255,0.02)",
+  },
   circleIdle: {
     borderWidth: 2,
     borderColor: C.dim,
-    backgroundColor: "rgba(255,255,255,0.02)",
   },
   circleActive: {
     borderWidth: 2,
@@ -584,7 +663,7 @@ const styles = StyleSheet.create({
   },
   circleText: {
     color: C.subtle,
-    fontSize: 20,
+    fontSize: 22,
     fontWeight: "600",
     letterSpacing: 1,
   },
