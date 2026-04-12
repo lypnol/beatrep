@@ -358,7 +358,7 @@ function GameScreen() {
             </Animated.View>
           )}
 
-          {/* Last result detail */}
+          {/* Last result detail — positioned absolutely so it doesn't push notation */}
           {lastResult && mode === "ready" && (
             <Text style={styles.resultDetail}>
               {lastResult.matched}/{lastResult.expected} hits · avg ±
@@ -532,9 +532,10 @@ const styles = StyleSheet.create({
     fontWeight: "300",
   },
   resultDetail: {
+    position: "absolute",
+    bottom: 16,
     color: C.subtle,
     fontSize: 12,
-    marginTop: 14,
   },
   circleWrap: {
     alignItems: "center",
