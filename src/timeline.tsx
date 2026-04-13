@@ -11,7 +11,8 @@ type Props = {
   expectedMs: number[];
   taps: number[];
   cursorProgress: Animated.Value;
-  showCursor: boolean;
+  showExpectedCursor: boolean;
+  showTapsCursor: boolean;
   color: string;
   accentColor: string;
   dimColor: string;
@@ -23,7 +24,8 @@ export function Timeline({
   expectedMs,
   taps,
   cursorProgress,
-  showCursor,
+  showExpectedCursor,
+  showTapsCursor,
   color,
   accentColor,
   dimColor,
@@ -50,7 +52,7 @@ export function Timeline({
             ]}
           />
         ))}
-        {showCursor && (
+        {showExpectedCursor && (
           <Animated.View
             style={[styles.cursor, { left: cursorX, backgroundColor: accentColor }]}
           />
@@ -69,7 +71,7 @@ export function Timeline({
             ]}
           />
         ))}
-        {showCursor && (
+        {showTapsCursor && (
           <Animated.View
             style={[styles.cursor, { left: cursorX, backgroundColor: accentColor }]}
           />

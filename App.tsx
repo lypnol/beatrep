@@ -106,21 +106,23 @@ function GameScreen() {
   );
 
   // --- Audio-clock-driven animation loop. Polls getMetronomeTime() every
-  //     frame and directly sets arc (ready) and cursor (tap) positions so
-  //     they track the audible clicks with zero JS-scheduling jitter.
+  //     frame and directly sets arc + cursor positions so they track the
+  //     audible clicks with zero JS-scheduling jitter.
   useEffect(() => {
     if (mode === "menu") return;
     let rafId: number;
     const tick = () => {
+      const t = getMetronomeTime();
       const m = modeRef.current;
       if (m === "ready") {
-        const elapsed = getMetronomeTime() - phaseAnchorRef.current;
+        const elapsed = t - phaseAnchorRef.current;
         if (elapsed >= 0) {
-          const frac = Math.min(elapsed / (4 * BEAT_MS), 1);
-          arcOffset.setValue(frac * ARC_CIRCUMFERENCE);
+          const arcFrac = Math.min(elapsed / (4 * BEAT_MS), 1);
+          arcOffset.setValue(arcFrac * ARC_CIRCUMFERENCE);
+          cursorProgress.setValue(arcFrac);
         }
       } else if (m === "tap") {
-        const elapsed = getMetronomeTime() - barAnchorMetroRef.current;
+        const elapsed = t - barAnchorMetroRef.current;
         const frac = Math.min(Math.max(elapsed / (4 * BEAT_MS), 0), 1);
         cursorProgress.setValue(frac);
       }
@@ -167,16 +169,22 @@ function GameScreen() {
 
   // --- Enter ready: set mode, reset phase counter, anchor the phase to
   //     the first ready beat's time. The arc is driven by the rAF clock.
+  //     barAnchor is pre-set to the first tap beat's time (4 beats after
+  //     ready starts) so the user can tap slightly before the bar begins.
   const enterReady = useCallback(
     (anchorMs: number) => {
       modeRef.current = "ready";
       phaseBeatsRef.current = 0;
       phaseAnchorRef.current = anchorMs;
+      barAnchorMetroRef.current = anchorMs + 4 * BEAT_MS;
+      tapsRef.current = [];
       setMode("ready");
       setReadyCountdown(4);
+      setDisplayTaps([]);
       arcOffset.setValue(0);
+      cursorProgress.setValue(0);
     },
-    [arcOffset],
+    [arcOffset, cursorProgress],
   );
 
   // --- Reset all game state (shared by handleStart and handleNext).
@@ -241,10 +249,7 @@ function GameScreen() {
           // This beat IS the first performance beat — count it as beat 1
           // so the next onBeat (beatsIn=2) is the 2nd bar beat, etc.
           phaseBeatsRef.current = 1;
-          tapsRef.current = [];
-          barAnchorMetroRef.current = globalBeat * BEAT_MS;
           setMode("tap");
-          setDisplayTaps([]);
           cursorProgress.setValue(0);
           animate(circleActiveOpacity, 1, 180);
         }
@@ -299,8 +304,11 @@ function GameScreen() {
   });
 
   const handleTap = useCallback(() => {
-    if (modeRef.current !== "tap") return;
+    const m = modeRef.current;
+    if (m !== "tap" && m !== "ready") return;
     const tapMs = getMetronomeTime() - barAnchorMetroRef.current;
+    // In ready mode, only allow taps within ~1 beat of the bar start.
+    if (m === "ready" && tapMs < -BEAT_MS) return;
     tapsRef.current.push(tapMs);
     setDisplayTaps((prev) => [...prev, tapMs]);
 
@@ -389,14 +397,15 @@ function GameScreen() {
           {pattern && (
             <Animated.View style={{ opacity: notationFade }}>
               <Notation pattern={pattern} width={NOTATION_W} color={C.text} />
-              {(mode === "tap" || (mode === "ready" && lastResult)) && (
+              {(mode === "ready" || mode === "tap") && (
                 <Timeline
                   width={NOTATION_W}
                   barDurationMs={4 * BEAT_MS}
                   expectedMs={expectedOnsetsMs(pattern, BEAT_MS)}
                   taps={displayTaps}
                   cursorProgress={cursorProgress}
-                  showCursor={mode === "tap"}
+                  showExpectedCursor={mode === "ready" || mode === "tap"}
+                  showTapsCursor={mode === "tap"}
                   color={C.text}
                   accentColor={C.accent}
                   dimColor={C.dim}
@@ -482,7 +491,7 @@ function GameScreen() {
             <Pressable
               onPress={handleTap}
               style={styles.circleTouch}
-              disabled={mode !== "tap"}
+              disabled={mode !== "tap" && mode !== "ready"}
             >
               <Text
                 style={[
