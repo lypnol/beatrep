@@ -18,6 +18,7 @@ import Svg, { Circle as SvgCircle } from "react-native-svg";
 
 import { useMetronome } from "./src/metronome";
 import { Notation } from "./src/notation";
+import { Timeline } from "./src/timeline";
 import {
   MatchResult,
   Pattern,
@@ -40,7 +41,7 @@ const C = {
   border: "#333",
 };
 
-type Mode = "menu" | "countin" | "ready" | "tap";
+type Mode = "menu" | "ready" | "tap";
 
 const { width: SCREEN_W } = Dimensions.get("window");
 const NOTATION_W = Math.min(SCREEN_W - 40, 420);
@@ -57,16 +58,17 @@ function GameScreen() {
 
   const [mode, setMode] = useState<Mode>("menu");
   const [pattern, setPattern] = useState<Pattern | null>(null);
-  const [countNumber, setCountNumber] = useState(0);
   const [readyCountdown, setReadyCountdown] = useState(4);
   const [lastResult, setLastResult] = useState<MatchResult | null>(null);
   const [avgScore, setAvgScore] = useState(0);
   const [attemptCount, setAttemptCount] = useState(0);
   const [restartKey, setRestartKey] = useState(0);
+  const [displayTaps, setDisplayTaps] = useState<number[]>([]);
+
+  const cursorProgress = useRef(new Animated.Value(0)).current;
 
   const menuFade = useRef(new Animated.Value(1)).current;
   const gameFade = useRef(new Animated.Value(0)).current;
-  const countFade = useRef(new Animated.Value(0)).current;
   const notationFade = useRef(new Animated.Value(0)).current;
   const circlePulse = useRef(new Animated.Value(1)).current;
   const circleActiveOpacity = useRef(new Animated.Value(0)).current;
@@ -81,6 +83,7 @@ function GameScreen() {
   const patternRef = useRef<Pattern | null>(null);
   patternRef.current = pattern;
   const barAnchorMetroRef = useRef(0);
+  const phaseAnchorRef = useRef(0);
   const tapsRef = useRef<number[]>([]);
   const phaseBeatsRef = useRef(0);
   const attemptCountRef = useRef(0);
@@ -101,6 +104,31 @@ function GameScreen() {
     },
     [],
   );
+
+  // --- Audio-clock-driven animation loop. Polls getMetronomeTime() every
+  //     frame and directly sets arc (ready) and cursor (tap) positions so
+  //     they track the audible clicks with zero JS-scheduling jitter.
+  useEffect(() => {
+    if (mode === "menu") return;
+    let rafId: number;
+    const tick = () => {
+      const m = modeRef.current;
+      if (m === "ready") {
+        const elapsed = getMetronomeTime() - phaseAnchorRef.current;
+        if (elapsed >= 0) {
+          const frac = Math.min(elapsed / (4 * BEAT_MS), 1);
+          arcOffset.setValue(frac * ARC_CIRCUMFERENCE);
+        }
+      } else if (m === "tap") {
+        const elapsed = getMetronomeTime() - barAnchorMetroRef.current;
+        const frac = Math.min(Math.max(elapsed / (4 * BEAT_MS), 0), 1);
+        cursorProgress.setValue(frac);
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [mode, arcOffset, cursorProgress]);
 
   // --- Pulse scheduler: pre-computes delay to next beat from audio clock.
   useEffect(() => {
@@ -137,24 +165,16 @@ function GameScreen() {
     };
   }, [mode, circlePulse]);
 
-  // --- Enter ready: show countdown "4" immediately, start arc depletion.
-  //     Countdown advances on each subsequent beat: 3, 2, 1. Transition to
-  //     tap happens on the 4th beat callback, when "1" has been visible for
-  //     one full beat already.
+  // --- Enter ready: set mode, reset phase counter, anchor the phase to
+  //     the first ready beat's time. The arc is driven by the rAF clock.
   const enterReady = useCallback(
-    (nextBarAnchor: number) => {
+    (anchorMs: number) => {
       modeRef.current = "ready";
       phaseBeatsRef.current = 0;
-      barAnchorMetroRef.current = nextBarAnchor;
+      phaseAnchorRef.current = anchorMs;
       setMode("ready");
       setReadyCountdown(4);
       arcOffset.setValue(0);
-      Animated.timing(arcOffset, {
-        toValue: ARC_CIRCUMFERENCE,
-        duration: 4 * BEAT_MS,
-        easing: Easing.linear,
-        useNativeDriver: false,
-      }).start();
     },
     [arcOffset],
   );
@@ -171,22 +191,22 @@ function GameScreen() {
     avgScoreRef.current = 0;
     progressAnim.setValue(0);
     phaseBeatsRef.current = 0;
-    setCountNumber(0);
     notationFade.setValue(0);
-    countFade.setValue(0);
     circleActiveOpacity.setValue(0);
+    setDisplayTaps([]);
     circlePulse.setValue(1);
-    arcOffset.setValue(ARC_CIRCUMFERENCE);
-  }, [progressAnim, notationFade, countFade, circleActiveOpacity, circlePulse, arcOffset]);
+    arcOffset.setValue(0);
+    cursorProgress.setValue(0);
+  }, [progressAnim, notationFade, circleActiveOpacity, circlePulse, arcOffset, cursorProgress]);
 
   const handleStart = useCallback(() => {
     resetGame();
     animate(menuFade, 0, 180);
-    setMode("countin");
-    modeRef.current = "countin";
     animate(gameFade, 1, 220);
+    animate(notationFade, 1, 180);
+    enterReady(0);
     setRestartKey((k) => k + 1);
-  }, [resetGame, animate, menuFade, gameFade]);
+  }, [resetGame, animate, menuFade, gameFade, notationFade, enterReady]);
 
   const handleStop = useCallback(() => {
     animate(gameFade, 0, 160);
@@ -198,10 +218,10 @@ function GameScreen() {
 
   const handleNext = useCallback(() => {
     resetGame();
-    setMode("countin");
-    modeRef.current = "countin";
+    animate(notationFade, 1, 180);
+    enterReady(0);
     setRestartKey((k) => k + 1);
-  }, [resetGame]);
+  }, [resetGame, animate, notationFade, enterReady]);
 
   const onBeat = useCallback(
     ({ globalBeat }: { globalBeat: number; barBeat: number }) => {
@@ -209,58 +229,38 @@ function GameScreen() {
       if (m === "menu") return;
       phaseBeatsRef.current++;
       const beatsIn = phaseBeatsRef.current;
-      const nextBarAnchor = (globalBeat + 1) * BEAT_MS;
-
-      if (m === "countin") {
-        if (beatsIn <= 4) {
-          setCountNumber(beatsIn);
-          countFade.setValue(0);
-          Animated.sequence([
-            Animated.timing(countFade, {
-              toValue: 1,
-              duration: 80,
-              useNativeDriver: true,
-            }),
-            Animated.delay(360),
-            Animated.timing(countFade, {
-              toValue: 0,
-              duration: 100,
-              useNativeDriver: true,
-            }),
-          ]).start();
-        }
-        if (beatsIn >= 4) {
-          enterReady(nextBarAnchor);
-          animate(notationFade, 1, 180);
-        }
-        return;
-      }
 
       if (m === "ready") {
-        // Countdown advances on each beat. "4" was set at enterReady (before
-        // the first beat), so here we step through 3 → 2 → 1.
-        if (beatsIn === 1) setReadyCountdown(3);
-        if (beatsIn === 2) setReadyCountdown(2);
-        if (beatsIn === 3) setReadyCountdown(1);
+        if (beatsIn === 1) setReadyCountdown(4);
+        if (beatsIn === 2) setReadyCountdown(3);
+        if (beatsIn === 3) setReadyCountdown(2);
+        if (beatsIn === 4) setReadyCountdown(1);
 
-        if (beatsIn >= 4) {
+        if (beatsIn > 4) {
           modeRef.current = "tap";
-          phaseBeatsRef.current = 0;
+          // This beat IS the first performance beat — count it as beat 1
+          // so the next onBeat (beatsIn=2) is the 2nd bar beat, etc.
+          phaseBeatsRef.current = 1;
           tapsRef.current = [];
-          barAnchorMetroRef.current = nextBarAnchor;
+          barAnchorMetroRef.current = globalBeat * BEAT_MS;
           setMode("tap");
+          setDisplayTaps([]);
+          cursorProgress.setValue(0);
           animate(circleActiveOpacity, 1, 180);
         }
         return;
       }
 
       if (m === "tap") {
-        if (beatsIn >= 4) {
+        // Scoring fires one beat after the 4th tap beat, i.e. at the start
+        // of the next bar. Gives the user the full 4-beat window to tap.
+        if (beatsIn > 4) {
           const p = patternRef.current;
           if (p) {
             const expected = expectedOnsetsMs(p, BEAT_MS);
             const result = matchTaps(expected, tapsRef.current);
             setLastResult(result);
+            setDisplayTaps([...tapsRef.current]);
 
             attemptCountRef.current += 1;
             const n = attemptCountRef.current;
@@ -279,25 +279,30 @@ function GameScreen() {
             }).start();
           }
 
-          enterReady(nextBarAnchor);
+          // This beat is the first beat of the next ready phase.
+          enterReady(globalBeat * BEAT_MS);
+          phaseBeatsRef.current = 1;
+          setReadyCountdown(4);
           animate(circleActiveOpacity, 0, 160);
         }
         return;
       }
     },
-    [animate, circleActiveOpacity, countFade, notationFade, progressAnim, enterReady],
+    [animate, circleActiveOpacity, cursorProgress, progressAnim, enterReady],
   );
 
   useMetronome({
     bpm: BPM,
-    running: mode !== "menu",
+    running: mode === "ready" || mode === "tap",
     restartKey,
     onBeat,
   });
 
   const handleTap = useCallback(() => {
     if (modeRef.current !== "tap") return;
-    tapsRef.current.push(getMetronomeTime() - barAnchorMetroRef.current);
+    const tapMs = getMetronomeTime() - barAnchorMetroRef.current;
+    tapsRef.current.push(tapMs);
+    setDisplayTaps((prev) => [...prev, tapMs]);
 
     const id = rippleIdRef.current++;
     const anim = new Animated.Value(0);
@@ -381,15 +386,22 @@ function GameScreen() {
 
         {/* Center content */}
         <View style={styles.center}>
-          {mode === "countin" && (
-            <Animated.Text style={[styles.countNumber, { opacity: countFade }]}>
-              {countNumber || ""}
-            </Animated.Text>
-          )}
-
-          {pattern && mode !== "countin" && (
+          {pattern && (
             <Animated.View style={{ opacity: notationFade }}>
               <Notation pattern={pattern} width={NOTATION_W} color={C.text} />
+              {(mode === "tap" || (mode === "ready" && lastResult)) && (
+                <Timeline
+                  width={NOTATION_W}
+                  barDurationMs={4 * BEAT_MS}
+                  expectedMs={expectedOnsetsMs(pattern, BEAT_MS)}
+                  taps={displayTaps}
+                  cursorProgress={cursorProgress}
+                  showCursor={mode === "tap"}
+                  color={C.text}
+                  accentColor={C.accent}
+                  dimColor={C.dim}
+                />
+              )}
             </Animated.View>
           )}
 
@@ -436,10 +448,6 @@ function GameScreen() {
             </View>
 
             <View style={[styles.circleLayer, styles.circleBg]} />
-
-            {mode === "countin" && (
-              <View style={[styles.circleLayer, styles.circleIdle]} />
-            )}
 
             {mode === "ready" && (
               <Svg
@@ -589,11 +597,6 @@ const styles = StyleSheet.create({
     minWidth: 36,
     textAlign: "right",
   },
-  countNumber: {
-    color: C.accent,
-    fontSize: 120,
-    fontWeight: "300",
-  },
   resultDetail: {
     position: "absolute",
     bottom: 16,
@@ -630,10 +633,6 @@ const styles = StyleSheet.create({
   },
   circleBg: {
     backgroundColor: "rgba(255,255,255,0.02)",
-  },
-  circleIdle: {
-    borderWidth: 2,
-    borderColor: C.dim,
   },
   circleActive: {
     borderWidth: 2,
