@@ -514,7 +514,7 @@ const styles = StyleSheet.create({
     backgroundColor: C.bg,
   },
   fill: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
   },
   center: {
     flex: 1,
@@ -605,7 +605,7 @@ const styles = StyleSheet.create({
     height: CIRCLE_SIZE + 80,
   },
   rippleContainer: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -624,7 +624,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   circleLayer: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     borderRadius: CIRCLE_SIZE / 2,
   },
   circleBg: {
