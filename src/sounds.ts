@@ -1,76 +1,95 @@
-import {
-  createAudioPlayer,
-  setAudioModeAsync,
-  type AudioPlayer,
-} from "expo-audio";
+import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from "expo-audio";
+import { File, Paths } from "expo-file-system";
+import { Platform } from "react-native";
+import { buildClickTrack } from "./clicktrack";
 
-// The metronome is a pre-rendered 16-bar click track at 100 BPM, played on a
-// loop. Its playback position IS the clock everything else is synced to, so
-// clicks, countdown, cursor and tap timing can never drift apart.
-const barSource = require("../assets/sounds/bar-100bpm.wav");
+// The metronome is a synthesised click track for the chosen tempo/meter,
+// played on a loop. Its playback position IS the clock everything else is
+// synced to, so clicks, countdown, cursor and tap timing can never drift.
 
-export const METRONOME_BPM = 100;
-export const METRONOME_BEAT_MS = 60000 / METRONOME_BPM;
-const LOOP_DURATION_MS = 38400; // 16 bars × 2400ms (64 beats, exact)
-
-let barPlayer: AudioPlayer | null = null;
+let player: AudioPlayer | null = null;
+let playerKey = "";
+let loopMs = 0;
+let beatMs = 600;
 let playing = false;
-let initialized = false;
+let audioModeSet = false;
 
-// Monotonic position in the click track: loops * LOOP + currentTime.
+// Monotonic position in the click track: loops * loopMs + currentTime.
 let loopCount = 0;
 let lastCt = 0;
 // Absolute track position (ms) of global beat 0 for the current run.
 let originMs = 0;
 
-export async function initSounds() {
-  if (initialized) return;
-  initialized = true;
+async function trackUri(bpm: number, beatsPerBar: number): Promise<string> {
+  const track = buildClickTrack(bpm, beatsPerBar);
+  loopMs = track.loopMs;
+  beatMs = track.beatMs;
+  if (Platform.OS === "web") {
+    return URL.createObjectURL(new Blob([track.bytes as BlobPart], { type: "audio/wav" }));
+  }
+  // Bump the version when the synthesis changes, so stale cached files are not reused.
+  const file = new File(Paths.cache, `click-v1-${bpm}-${beatsPerBar}.wav`);
+  if (!file.exists) {
+    file.create({ overwrite: true });
+    await file.write(track.bytes);
+  }
+  return file.uri;
+}
 
-  barPlayer = createAudioPlayer(barSource);
-  barPlayer.loop = true;
-
-  setAudioModeAsync({
-    playsInSilentMode: true,
-    allowsRecording: false,
-    shouldPlayInBackground: false,
-  }).catch(() => {});
+/** Prepares (or reuses) the click track for this tempo/meter and waits until it can play. */
+export async function prepareMetronome(bpm: number, beatsPerBar: number) {
+  if (!audioModeSet) {
+    audioModeSet = true;
+    setAudioModeAsync({
+      playsInSilentMode: true,
+      allowsRecording: false,
+      shouldPlayInBackground: false,
+    }).catch(() => {});
+  }
+  const key = `${bpm}/${beatsPerBar}`;
+  if (player && key === playerKey) return;
+  stopMetronome();
+  player?.remove();
+  player = createAudioPlayer({ uri: await trackUri(bpm, beatsPerBar) });
+  player.loop = true;
+  playerKey = key;
+  loopCount = 0;
+  lastCt = 0;
+  for (let i = 0; i < 100 && !player.isLoaded; i++) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
 }
 
 function readTrackMs(): number {
-  if (!barPlayer) return 0;
-  const ct = barPlayer.currentTime * 1000;
-  // Detect loop wrap (native player seeks back to 0 at end of file).
+  if (!player) return 0;
+  const ct = player.currentTime * 1000;
+  // Detect loop wrap (the player jumps back to 0 at the end of the file).
   if (ct + 500 < lastCt) loopCount++;
   lastCt = ct;
-  return loopCount * LOOP_DURATION_MS + ct;
+  return loopCount * loopMs + ct;
 }
 
 // Starts (resumes) the click track. We deliberately do NOT seek back to 0:
 // expo-audio's seekTo() is async while play() is sync, so play() runs before
 // the seek lands and currentTime briefly reports the old position, then jumps
-// backwards. That jump looked like a loop wrap and fired dozens of beats at
-// once (instant 0% rounds after Next / Stop→Start). Instead we resume where
-// we paused and declare the next click in the track to be beat 0.
+// backwards — which looked like a burst of beats. Instead we resume where we
+// paused and declare the next click in the track to be beat 0.
 export function startMetronome() {
-  if (!barPlayer) return;
+  if (!player) return;
   const pos = readTrackMs();
-  // Clicks sit at exact multiples of the beat in the file. A small tolerance
-  // treats "paused right on a click" as that click.
-  originMs = Math.ceil((pos - 5) / METRONOME_BEAT_MS) * METRONOME_BEAT_MS;
-  barPlayer.play();
+  originMs = Math.ceil((pos - 5) / beatMs) * beatMs;
+  player.play();
   playing = true;
 }
 
 export function stopMetronome() {
   playing = false;
-  if (barPlayer) barPlayer.pause();
+  player?.pause();
 }
 
-// Milliseconds since global beat 0 of the current run, read from the native
-// audio clock. Negative until the first click (at most one beat).
+/** Milliseconds since global beat 0 of the current run (negative before it). */
 export function getMetronomeTime(): number {
-  if (!playing || !barPlayer) return 0;
+  if (!playing || !player) return 0;
   return readTrackMs() - originMs;
 }
 

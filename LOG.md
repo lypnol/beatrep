@@ -104,3 +104,111 @@ Small interaction improvements, deliberately minimal:
 
 The e2e test covers tapping outside the circle, auto-advance, and Next
 keeping the average.
+
+## 2026-11-28 — v2: graphics, modes, configuration
+
+Goal: help users improve sight-reading of rhythm from a score. Rebuilt the app
+around a pure session engine, with three modes, saved settings and engraved
+notation.
+
+### Exercise modes (`src/engine.ts`, unit-tested)
+
+The engine schedules one-bar slots (ready or play) on the metronome's beat
+grid. Modes are different schedules:
+- **Practice**: ready P, play P, repeated; a new P once the score is ≥85%.
+  During the next count-in, the last attempt is drawn on the notes.
+- **Sight-read**: a new phrase every time, N phrases, then a summary.
+- **Flow**: count-in, then N bars back to back. Shows the previous bar (with
+  feedback), the current bar and the next bar, to train reading ahead.
+
+Taps are absolute audio-clock times. Note windows are computed across bar
+lines, so an early downbeat of the next bar or a late last note is credited
+to the right bar. Bars are scored once their window closes.
+
+### Rhythm vocabulary (`src/rhythm.ts`)
+
+- Levels 1–5:
+  1. Quarters, halves and rests.
+  2. Eighths.
+  3. Sixteenths, `e-s-s`, `s-s-e` and off-beat eighths.
+  4. Dotted eighth and sixteenth, the reverse (sixteenth then dotted eighth),
+     `s-e-s`, dotted quarter and eighth, and syncopated `e-q-e`.
+  5. Triplets and sextuplets.
+
+  Higher levels weight the new material up and the basics down.
+- Meters 2/4, 3/4 and 4/4. Dotted halves and whole notes fill whole bars. In
+  4/4, two-beat values start on beats 1 or 3 only.
+- `matchTaps` also returns signed per-note errors, so the app can report
+  rushing or dragging.
+
+### Configuration (`src/settings.ts`, persisted with AsyncStorage)
+
+- Tempo 40–160 BPM.
+- Meter.
+- Level.
+- Phrase length (1 or 2 bars).
+- Session length.
+- Guides: full (playhead + beat ticks + live taps), cursor, or off.
+- Tap-latency offset, with a **calibration screen** (tap with 16 clicks; the
+  median offset is applied to all taps).
+
+### Audio (`src/clicktrack.ts`, `src/sounds.ts`)
+
+- The click track is synthesised in JS for any tempo and meter: a WAV loop of
+  ≥8 s made of whole bars, with an accented downbeat. It's cached as a file
+  (as a blob on web).
+- The no-seek start (an origin aligned to the next click) is kept.
+- Removed the bundled 100 BPM WAV and its generator script.
+
+### Graphics (`src/notation.tsx`, `src/glyphs.ts`)
+
+- Bravura SMuFL glyph outlines extracted to SVG path data
+  (`scripts/extract-glyphs.mjs`), so notation renders identically everywhere
+  with no font loading. `expo-font` was removed.
+- One-line percussion staff: clef, time signature, barlines, noteheads, flags
+  and rests.
+- Beams are computed per group: primary beams, plus secondary beams across
+  sixteenth runs or partial stubs.
+- Tuplet numbers on triplets and sextuplets.
+- Feedback on the notes: green (≤60 ms), amber with an early/late chevron,
+  red for misses, and a ✕ for stray taps in the tap lane.
+- The staff space adapts to the densest rhythm the level and meter can
+  produce: 12 px for simple levels, smaller only when notes would collide.
+- New menu (mode cards and a settings summary), settings screen, summary
+  screen (score, notes hit, spread, tendency, per-bar chart, streak, advice)
+  and calibration screen.
+
+### Testing
+
+- Unit tests: 24, covering levels × meters, vocabulary per level, signed
+  errors, every engine mode, cross-bar pickups, skips, late taps, and the
+  click-track sample positions.
+- e2e (`scripts/e2e-web.mjs`, rewritten): it drives settings, practice
+  (advance, repeat with feedback, Next, summary), a 5-phrase sight-read set of
+  2-bar phrases, an 8-bar flow in 3/4 with guides off and one bar skipped, and
+  calibration. All checks pass, with no page errors.
+  - The test schedules taps from the engine's note times through a web-only
+    hook (`window.__beatrep`).
+  - Each tap is re-synced to the audio clock, because headless Chrome's fake
+    audio device runs about 0.5% off wall time. On-time taps score 99–100%
+    (±1–3 ms).
+- `expo-doctor` 20/20.
+
+### Not verified on a device yet
+
+- Feel and latency of taps with the synthesised clicks on iOS.
+- That writing the cached WAV with `expo-file-system` works in Expo Go. It's
+  typechecked, and the web path uses a blob instead.
+
+### Next steps
+
+1. Listen mode: play the phrase (woodblock) during the count-in, or as a "hear
+   it" button after a miss.
+2. Silent-metronome option for play bars, to train the internal pulse. This
+   needs round-aligned click tracks.
+3. Progress over time: store session summaries and chart accuracy per level
+   and per rhythm figure; adapt generation toward weak figures.
+4. Ties across beats and bar lines, compound meters (6/8, 9/8), and eighth-note
+   triplet rests.
+5. Haptic downbeat (`expo-haptics`).
+6. Landscape layout with 4-bar lines for longer reading.

@@ -24,7 +24,6 @@
     },
     "plugins": [
       "expo-audio",
-      "expo-font",
       "expo-status-bar",
       "expo-asset",
       [
