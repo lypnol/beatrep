@@ -3,6 +3,7 @@ import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Animated,
+  AppState,
   Dimensions,
   Easing,
   Pressable,
@@ -22,14 +23,21 @@ import { Timeline } from "./src/timeline";
 import {
   MatchResult,
   Pattern,
+  TAP_WINDOW_MS,
   expectedOnsetsMs,
   generatePattern,
   matchTaps,
 } from "./src/rhythm";
-import { getMetronomeTime, initSounds } from "./src/sounds";
+import { RoundTracker } from "./src/session";
+import {
+  METRONOME_BEAT_MS,
+  getMetronomeTime,
+  initSounds,
+} from "./src/sounds";
 
-const BPM = 100;
-const BEAT_MS = 60000 / BPM;
+// The click track is pre-rendered, so the tempo is fixed by the audio asset.
+const BEAT_MS = METRONOME_BEAT_MS;
+const BAR_MS = 4 * BEAT_MS;
 
 const C = {
   bg: "#0a0a0f",
@@ -38,13 +46,16 @@ const C = {
   dim: "#555",
   accent: "#4ade80",
   accentFaint: "rgba(74, 222, 128, 0.12)",
+  error: "#ff6666",
   border: "#333",
 };
 
 type Mode = "menu" | "ready" | "tap";
 
+type ShownResult = MatchResult & { taps: number[] };
+
 const { width: SCREEN_W } = Dimensions.get("window");
-const NOTATION_W = Math.min(SCREEN_W - 40, 420);
+const NOTATION_W = Math.min(SCREEN_W - 24, 440);
 const CIRCLE_SIZE = 140;
 const ARC_R = CIRCLE_SIZE / 2 - 2;
 const ARC_CIRCUMFERENCE = 2 * Math.PI * ARC_R;
@@ -59,11 +70,12 @@ function GameScreen() {
   const [mode, setMode] = useState<Mode>("menu");
   const [pattern, setPattern] = useState<Pattern | null>(null);
   const [readyCountdown, setReadyCountdown] = useState(4);
-  const [lastResult, setLastResult] = useState<MatchResult | null>(null);
+  const [lastResult, setLastResult] = useState<ShownResult | null>(null);
   const [avgScore, setAvgScore] = useState(0);
   const [attemptCount, setAttemptCount] = useState(0);
-  const [restartKey, setRestartKey] = useState(0);
-  const [displayTaps, setDisplayTaps] = useState<number[]>([]);
+  const [liveTaps, setLiveTaps] = useState<number[]>([]);
+  // True between the end of a tap bar and its score being finalised.
+  const [scoring, setScoring] = useState(false);
 
   const cursorProgress = useRef(new Animated.Value(0)).current;
 
@@ -72,7 +84,7 @@ function GameScreen() {
   const notationFade = useRef(new Animated.Value(0)).current;
   const circlePulse = useRef(new Animated.Value(1)).current;
   const circleActiveOpacity = useRef(new Animated.Value(0)).current;
-  const arcOffset = useRef(new Animated.Value(ARC_CIRCUMFERENCE)).current;
+  const arcOffset = useRef(new Animated.Value(0)).current;
   const progressAnim = useRef(new Animated.Value(0)).current;
 
   const [ripples, setRipples] = useState<Ripple[]>([]);
@@ -81,11 +93,9 @@ function GameScreen() {
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const patternRef = useRef<Pattern | null>(null);
-  patternRef.current = pattern;
-  const barAnchorMetroRef = useRef(0);
-  const phaseAnchorRef = useRef(0);
-  const tapsRef = useRef<number[]>([]);
-  const phaseBeatsRef = useRef(0);
+  const trackerRef = useRef(
+    new RoundTracker(BEAT_MS, TAP_WINDOW_MS, BEAT_MS),
+  );
   const attemptCountRef = useRef(0);
   const avgScoreRef = useRef(0);
 
@@ -105,89 +115,73 @@ function GameScreen() {
     [],
   );
 
-  // --- Audio-clock-driven animation loop. Polls getMetronomeTime() every
-  //     frame and directly sets arc + cursor positions so they track the
-  //     audible clicks with zero JS-scheduling jitter.
+  const pulse = useCallback(() => {
+    Animated.sequence([
+      Animated.timing(circlePulse, {
+        toValue: 1.06,
+        duration: 70,
+        useNativeDriver: true,
+      }),
+      Animated.timing(circlePulse, {
+        toValue: 1,
+        duration: 140,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [circlePulse]);
+
+  const scoreAttempt = useCallback(
+    (taps: number[]) => {
+      const p = patternRef.current;
+      if (!p) return;
+      const result = matchTaps(expectedOnsetsMs(p, BEAT_MS), taps);
+      setLastResult({ ...result, taps });
+      setLiveTaps([]);
+      setScoring(false);
+
+      attemptCountRef.current += 1;
+      const n = attemptCountRef.current;
+      avgScoreRef.current = (avgScoreRef.current * (n - 1) + result.score) / n;
+      setAttemptCount(n);
+      setAvgScore(avgScoreRef.current);
+
+      Animated.timing(progressAnim, {
+        toValue: avgScoreRef.current / 100,
+        duration: 350,
+        easing: Easing.out(Easing.ease),
+        useNativeDriver: false,
+      }).start();
+    },
+    [progressAnim],
+  );
+
+  // --- Audio-clock-driven frame loop: arc, cursor, and finalising the score
+  //     once the late-tap grace window after a bar has closed.
   useEffect(() => {
     if (mode === "menu") return;
     let rafId: number;
     const tick = () => {
       const t = getMetronomeTime();
-      const m = modeRef.current;
-      if (m === "ready") {
-        const elapsed = t - phaseAnchorRef.current;
-        if (elapsed >= 0) {
-          const arcFrac = Math.min(elapsed / (4 * BEAT_MS), 1);
-          arcOffset.setValue(arcFrac * ARC_CIRCUMFERENCE);
-          cursorProgress.setValue(arcFrac);
-        }
-      } else if (m === "tap") {
-        const elapsed = t - barAnchorMetroRef.current;
-        const frac = Math.min(Math.max(elapsed / (4 * BEAT_MS), 0), 1);
+      const tr = trackerRef.current;
+
+      const finished = tr.takeFinished(t);
+      if (finished) scoreAttempt(finished);
+
+      if (t < tr.barStartMs) {
+        const frac = Math.min(Math.max((t - tr.readyStartMs) / BAR_MS, 0), 1);
+        arcOffset.setValue(frac * ARC_CIRCUMFERENCE);
+        cursorProgress.setValue(frac);
+      } else {
+        const frac = Math.min((t - tr.barStartMs) / BAR_MS, 1);
         cursorProgress.setValue(frac);
       }
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [mode, arcOffset, cursorProgress]);
+  }, [mode, arcOffset, cursorProgress, scoreAttempt]);
 
-  // --- Pulse scheduler: pre-computes delay to next beat from audio clock.
-  useEffect(() => {
-    if (mode !== "tap") {
-      circlePulse.setValue(1);
-      return;
-    }
-    let cancelled = false;
-    const schedule = () => {
-      if (cancelled) return;
-      const t = getMetronomeTime();
-      const nextBeat = (Math.floor(t / BEAT_MS) + 1) * BEAT_MS;
-      const delay = Math.max(0, nextBeat - t);
-      setTimeout(() => {
-        if (cancelled) return;
-        Animated.sequence([
-          Animated.timing(circlePulse, {
-            toValue: 1.06,
-            duration: 70,
-            useNativeDriver: true,
-          }),
-          Animated.timing(circlePulse, {
-            toValue: 1,
-            duration: 140,
-            useNativeDriver: true,
-          }),
-        ]).start();
-        schedule();
-      }, delay);
-    };
-    schedule();
-    return () => {
-      cancelled = true;
-    };
-  }, [mode, circlePulse]);
-
-  // --- Enter ready: set mode, reset phase counter, anchor the phase to
-  //     the first ready beat's time. The arc is driven by the rAF clock.
-  //     barAnchor is pre-set to the first tap beat's time (4 beats after
-  //     ready starts) so the user can tap slightly before the bar begins.
-  const enterReady = useCallback(
-    (anchorMs: number) => {
-      modeRef.current = "ready";
-      phaseBeatsRef.current = 0;
-      phaseAnchorRef.current = anchorMs;
-      barAnchorMetroRef.current = anchorMs + 4 * BEAT_MS;
-      tapsRef.current = [];
-      setMode("ready");
-      setReadyCountdown(4);
-      setDisplayTaps([]);
-      arcOffset.setValue(0);
-      cursorProgress.setValue(0);
-    },
-    [arcOffset, cursorProgress],
-  );
-
-  // --- Reset all game state (shared by handleStart and handleNext).
+  // --- Reset all per-pattern state (shared by start, stop and next).
   const resetGame = useCallback(() => {
     const p = generatePattern();
     setPattern(p);
@@ -198,119 +192,98 @@ function GameScreen() {
     attemptCountRef.current = 0;
     avgScoreRef.current = 0;
     progressAnim.setValue(0);
-    phaseBeatsRef.current = 0;
-    notationFade.setValue(0);
     circleActiveOpacity.setValue(0);
-    setDisplayTaps([]);
+    setLiveTaps([]);
+    setScoring(false);
+    setReadyCountdown(4);
     circlePulse.setValue(1);
     arcOffset.setValue(0);
     cursorProgress.setValue(0);
-  }, [progressAnim, notationFade, circleActiveOpacity, circlePulse, arcOffset, cursorProgress]);
+  }, [progressAnim, circleActiveOpacity, circlePulse, arcOffset, cursorProgress]);
 
   const handleStart = useCallback(() => {
     resetGame();
+    // Beat 0 is the first click after the metronome (re)starts.
+    trackerRef.current.reset(0);
+    notationFade.setValue(0);
     animate(menuFade, 0, 180);
     animate(gameFade, 1, 220);
     animate(notationFade, 1, 180);
-    enterReady(0);
-    setRestartKey((k) => k + 1);
-  }, [resetGame, animate, menuFade, gameFade, notationFade, enterReady]);
+    modeRef.current = "ready";
+    setMode("ready");
+  }, [resetGame, animate, menuFade, gameFade, notationFade]);
 
   const handleStop = useCallback(() => {
+    if (modeRef.current === "menu") return;
     animate(gameFade, 0, 160);
-    setMode("menu");
-    modeRef.current = "menu";
-    resetGame();
     animate(menuFade, 1, 200);
-  }, [resetGame, animate, gameFade, menuFade]);
+    modeRef.current = "menu";
+    setMode("menu");
+  }, [animate, gameFade, menuFade]);
 
+  // Next keeps the metronome running and starts a new round on the next click.
   const handleNext = useCallback(() => {
     resetGame();
+    const nextBeat = Math.floor(getMetronomeTime() / BEAT_MS) + 1;
+    trackerRef.current.reset(nextBeat);
+    notationFade.setValue(0);
     animate(notationFade, 1, 180);
-    enterReady(0);
-    setRestartKey((k) => k + 1);
-  }, [resetGame, animate, notationFade, enterReady]);
+    modeRef.current = "ready";
+    setMode("ready");
+  }, [resetGame, animate, notationFade]);
+
+  // Leaving the app pauses audio (and with it the clock): end the session.
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (s) => {
+      if (s !== "active") handleStop();
+    });
+    return () => sub.remove();
+  }, [handleStop]);
 
   const onBeat = useCallback(
-    ({ globalBeat }: { globalBeat: number; barBeat: number }) => {
-      const m = modeRef.current;
-      if (m === "menu") return;
-      phaseBeatsRef.current++;
-      const beatsIn = phaseBeatsRef.current;
+    ({ globalBeat }: { globalBeat: number }) => {
+      if (modeRef.current === "menu") return;
+      const { phase, roundEnded } = trackerRef.current.beat(globalBeat);
 
-      if (m === "ready") {
-        if (beatsIn === 1) setReadyCountdown(4);
-        if (beatsIn === 2) setReadyCountdown(3);
-        if (beatsIn === 3) setReadyCountdown(2);
-        if (beatsIn === 4) setReadyCountdown(1);
+      if (roundEnded) setScoring(true);
 
-        if (beatsIn > 4) {
-          modeRef.current = "tap";
-          // This beat IS the first performance beat — count it as beat 1
-          // so the next onBeat (beatsIn=2) is the 2nd bar beat, etc.
-          phaseBeatsRef.current = 1;
-          setMode("tap");
-          cursorProgress.setValue(0);
-          animate(circleActiveOpacity, 1, 180);
-        }
-        return;
-      }
-
-      if (m === "tap") {
-        // Scoring fires one beat after the 4th tap beat, i.e. at the start
-        // of the next bar. Gives the user the full 4-beat window to tap.
-        if (beatsIn > 4) {
-          const p = patternRef.current;
-          if (p) {
-            const expected = expectedOnsetsMs(p, BEAT_MS);
-            const result = matchTaps(expected, tapsRef.current);
-            setLastResult(result);
-            setDisplayTaps([...tapsRef.current]);
-
-            attemptCountRef.current += 1;
-            const n = attemptCountRef.current;
-            avgScoreRef.current =
-              (avgScoreRef.current * (n - 1) + result.score) / n;
-            const avg = avgScoreRef.current;
-
-            setAttemptCount(n);
-            setAvgScore(avg);
-
-            Animated.timing(progressAnim, {
-              toValue: avg / 100,
-              duration: 350,
-              easing: Easing.out(Easing.ease),
-              useNativeDriver: false,
-            }).start();
-          }
-
-          // This beat is the first beat of the next ready phase.
-          enterReady(globalBeat * BEAT_MS);
-          phaseBeatsRef.current = 1;
-          setReadyCountdown(4);
+      if (phase.phase === "ready") {
+        setReadyCountdown(phase.countdown);
+        if (modeRef.current !== "ready") {
+          modeRef.current = "ready";
+          setMode("ready");
           animate(circleActiveOpacity, 0, 160);
         }
-        return;
+      } else if (phase.phase === "tap") {
+        if (modeRef.current !== "tap") {
+          modeRef.current = "tap";
+          setMode("tap");
+          animate(circleActiveOpacity, 1, 180);
+        }
+        pulse();
       }
     },
-    [animate, circleActiveOpacity, cursorProgress, progressAnim, enterReady],
+    [animate, circleActiveOpacity, pulse],
   );
 
   useMetronome({
-    bpm: BPM,
+    beatMs: BEAT_MS,
     running: mode === "ready" || mode === "tap",
-    restartKey,
     onBeat,
   });
 
+  // onTouchStart (not Pressable.onPress, which fires on finger *release* and
+  // ignores a second finger while the first is down).
   const handleTap = useCallback(() => {
     const m = modeRef.current;
     if (m !== "tap" && m !== "ready") return;
-    const tapMs = getMetronomeTime() - barAnchorMetroRef.current;
-    // In ready mode, only allow taps within ~1 beat of the bar start.
-    if (m === "ready" && tapMs < -BEAT_MS) return;
-    tapsRef.current.push(tapMs);
-    setDisplayTaps((prev) => [...prev, tapMs]);
+    const res = trackerRef.current.tap(getMetronomeTime());
+    if (!res) return;
+    if (res.target === "current") {
+      setLiveTaps([...trackerRef.current.currentTaps]);
+    } else {
+      setLiveTaps((prev) => [...prev, res.ms]);
+    }
 
     const id = rippleIdRef.current++;
     const anim = new Animated.Value(0);
@@ -324,6 +297,12 @@ function GameScreen() {
       setRipples((r) => r.filter((x) => x.id !== id));
     });
   }, []);
+
+  // Timeline taps: live taps for the bar in progress; otherwise (during the
+  // ready bar) the previous attempt, coloured by hit/miss.
+  const showingResult =
+    mode === "ready" && !scoring && liveTaps.length === 0 && lastResult !== null;
+  const timelineTaps = showingResult ? lastResult.taps : liveTaps;
 
   const circleLabel =
     mode === "tap"
@@ -385,11 +364,9 @@ function GameScreen() {
               {attemptCount > 0 ? `${Math.round(avgScore)}%` : "—"}
             </Text>
           </View>
-          {attemptCount > 0 && (
-            <Pressable onPress={handleNext} style={styles.topBtn}>
-              <Text style={[styles.topBtnText, { color: C.accent }]}>Next</Text>
-            </Pressable>
-          )}
+          <Pressable onPress={handleNext} style={styles.topBtn}>
+            <Text style={[styles.topBtnText, { color: C.accent }]}>Next</Text>
+          </Pressable>
         </View>
 
         {/* Center content */}
@@ -400,24 +377,32 @@ function GameScreen() {
               {(mode === "ready" || mode === "tap") && (
                 <Timeline
                   width={NOTATION_W}
-                  barDurationMs={4 * BEAT_MS}
+                  barDurationMs={BAR_MS}
                   expectedMs={expectedOnsetsMs(pattern, BEAT_MS)}
-                  taps={displayTaps}
+                  taps={timelineTaps}
+                  noteHit={showingResult ? lastResult.noteHit : undefined}
+                  tapHit={showingResult ? lastResult.tapHit : undefined}
                   cursorProgress={cursorProgress}
-                  showExpectedCursor={mode === "ready" || mode === "tap"}
+                  showExpectedCursor
                   showTapsCursor={mode === "tap"}
                   color={C.text}
                   accentColor={C.accent}
+                  errorColor={C.error}
                   dimColor={C.dim}
                 />
               )}
             </Animated.View>
           )}
 
-          {lastResult && mode === "ready" && (
+          {lastResult && mode === "ready" && !scoring && (
             <Text style={styles.resultDetail}>
-              {lastResult.matched}/{lastResult.expected} hits · avg ±
-              {lastResult.avgErrorMs}ms
+              <Text style={styles.resultScore}>{lastResult.score}%</Text>
+              {"  ·  "}
+              {lastResult.matched}/{lastResult.expected} hits
+              {lastResult.matched > 0 ? ` · ±${lastResult.avgErrorMs}ms` : ""}
+              {lastResult.extraTaps > 0
+                ? ` · ${lastResult.extraTaps} extra`
+                : ""}
             </Text>
           )}
         </View>
@@ -488,11 +473,7 @@ function GameScreen() {
               ]}
             />
 
-            <Pressable
-              onPress={handleTap}
-              style={styles.circleTouch}
-              disabled={mode !== "tap" && mode !== "ready"}
-            >
+            <View onTouchStart={handleTap} style={styles.circleTouch}>
               <Text
                 style={[
                   styles.circleText,
@@ -501,7 +482,7 @@ function GameScreen() {
               >
                 {circleLabel}
               </Text>
-            </Pressable>
+            </View>
           </Animated.View>
         </View>
       </Animated.View>
@@ -510,11 +491,13 @@ function GameScreen() {
 }
 
 export default function App() {
-  const [fontsLoaded] = useFonts({
+  const [fontsLoaded, fontError] = useFonts({
     BravuraText: require("./assets/fonts/BravuraText.otf"),
   });
 
-  if (!fontsLoaded) {
+  // If the music font fails to load, still run the app (only rest glyphs
+  // degrade) instead of showing a black screen forever.
+  if (!fontsLoaded && !fontError) {
     return <View style={styles.root} />;
   }
 
@@ -611,6 +594,10 @@ const styles = StyleSheet.create({
     bottom: 16,
     color: C.subtle,
     fontSize: 12,
+  },
+  resultScore: {
+    color: C.accent,
+    fontWeight: "700",
   },
   circleWrap: {
     alignItems: "center",
