@@ -149,7 +149,7 @@ try {
   check(countdownOk(seq), `countdown after Start: ${JSON.stringify(seq.slice(0, 5))}`);
 
   let s = await evaluate("window.__state()");
-  const onsets = s.exp.map((e) => e.ms);
+  let onsets = s.exp.map((e) => e.ms);
   console.log("      pattern onsets (ms):", onsets.join(" "));
 
   // Round 1: no taps at all.
@@ -158,14 +158,20 @@ try {
   s = await evaluate("window.__state()");
   check(scoreOf(s) === 0 && s.exp.every((e) => e.miss), `no taps → 0% and all notes marked missed (${s.text})`);
 
-  // Round 2: on time (offset compensates the ~1 frame it takes to observe 'Tap').
+  // Round 2: on time (offset compensates the ~1 frame it takes to observe
+  // 'Tap'), tapping on the notation area rather than the circle: the whole
+  // area below the top bar is the tap pad.
+  await evaluate(`window.__pt = { x: 195, y: 260 }`);
   await evaluate(`window.__playBar(${JSON.stringify(onsets)}, -25)`);
   await sleep(150);
   s = await evaluate("window.__state()");
   await screenshot("result-on-time");
-  check(scoreOf(s) >= 85 && s.exp.every((e) => !e.miss), `on-time taps → high score (${s.text})`);
+  check(scoreOf(s) >= 85, `on-time taps anywhere on the pad → high score (${s.text})`);
+  check(/new pattern/.test(s.text), "a score ≥85% auto-advances to a new pattern");
 
-  // Round 3: miss the last note, add a stray tap.
+  // Round 3, on the new pattern: miss the last note, add a stray tap.
+  onsets = s.exp.map((e) => e.ms);
+  console.log("      new pattern onsets (ms):", onsets.join(" "));
   // The stray tap goes where it is furthest from every note.
   let stray = 0;
   for (let t = 0, best = -1; t < 2300; t += 10) {
@@ -178,16 +184,19 @@ try {
   s = await evaluate("window.__state()");
   await screenshot("result-sloppy");
   check(
-    s.exp[s.exp.length - 1].miss && s.taps.some((t) => t.miss) && /1 extra/.test(s.text),
+    s.exp[s.exp.length - 1].miss &&
+      s.taps.some((t) => t.miss) &&
+      /1 extra/.test(s.text) &&
+      !/new pattern/.test(s.text),
     `missed note and stray tap are flagged (${s.text})`,
   );
 
-  // Next: new round on the next click, scores reset, no burst of beats.
+  // Next: new round on the next click, session average kept, no burst of beats.
   await press("Next");
   const seqNext = await evaluate("window.__labelSequence(3200)");
   s = await evaluate("window.__state()");
   check(countdownOk(seqNext), `countdown after Next: ${JSON.stringify(seqNext.slice(0, 5))}`);
-  check(/Stop \| — \| Next/.test(s.text), "Next resets the running average");
+  check(/Stop \| \d+% \| Next/.test(s.text), `Next keeps the session average (${s.text})`);
 
   // Stop → Start: resumes the click track without seeking.
   await press("Stop");

@@ -1,4 +1,5 @@
 import { useFonts } from "expo-font";
+import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -52,7 +53,14 @@ const C = {
 
 type Mode = "menu" | "ready" | "tap";
 
-type ShownResult = MatchResult & { taps: number[] };
+// A round scoring at least this moves on to a fresh pattern automatically.
+const AUTO_ADVANCE_SCORE = 85;
+
+type ShownResult = MatchResult & {
+  taps: number[];
+  pattern: Pattern;
+  advanced: boolean;
+};
 
 const { width: SCREEN_W } = Dimensions.get("window");
 const NOTATION_W = Math.min(SCREEN_W - 24, 440);
@@ -135,7 +143,21 @@ function GameScreen() {
       const p = patternRef.current;
       if (!p) return;
       const result = matchTaps(expectedOnsetsMs(p, BEAT_MS), taps);
-      setLastResult({ ...result, taps });
+      // Nailed it: the round that just started reads a new pattern instead.
+      // (Scoring runs ~180ms into that round's ready bar, before any pickup.)
+      const advanced = result.score >= AUTO_ADVANCE_SCORE;
+      if (advanced) {
+        const next = generatePattern();
+        patternRef.current = next;
+        setPattern(next);
+        notationFade.setValue(0);
+        Animated.timing(notationFade, {
+          toValue: 1,
+          duration: 180,
+          useNativeDriver: true,
+        }).start();
+      }
+      setLastResult({ ...result, taps, pattern: p, advanced });
       setLiveTaps([]);
       setScoring(false);
 
@@ -152,7 +174,7 @@ function GameScreen() {
         useNativeDriver: false,
       }).start();
     },
-    [progressAnim],
+    [progressAnim, notationFade],
   );
 
   // --- Audio-clock-driven frame loop: arc, cursor, and finalising the score
@@ -181,17 +203,13 @@ function GameScreen() {
     return () => cancelAnimationFrame(rafId);
   }, [mode, arcOffset, cursorProgress, scoreAttempt]);
 
-  // --- Reset all per-pattern state (shared by start, stop and next).
+  // --- Reset per-pattern state (shared by Start and Next). The running
+  //     average is per session and only resets on Start.
   const resetGame = useCallback(() => {
     const p = generatePattern();
     setPattern(p);
     patternRef.current = p;
     setLastResult(null);
-    setAvgScore(0);
-    setAttemptCount(0);
-    attemptCountRef.current = 0;
-    avgScoreRef.current = 0;
-    progressAnim.setValue(0);
     circleActiveOpacity.setValue(0);
     setLiveTaps([]);
     setScoring(false);
@@ -199,10 +217,15 @@ function GameScreen() {
     circlePulse.setValue(1);
     arcOffset.setValue(0);
     cursorProgress.setValue(0);
-  }, [progressAnim, circleActiveOpacity, circlePulse, arcOffset, cursorProgress]);
+  }, [circleActiveOpacity, circlePulse, arcOffset, cursorProgress]);
 
   const handleStart = useCallback(() => {
     resetGame();
+    setAvgScore(0);
+    setAttemptCount(0);
+    attemptCountRef.current = 0;
+    avgScoreRef.current = 0;
+    progressAnim.setValue(0);
     // Beat 0 is the first click after the metronome (re)starts.
     trackerRef.current.reset(0);
     notationFade.setValue(0);
@@ -211,7 +234,7 @@ function GameScreen() {
     animate(notationFade, 1, 180);
     modeRef.current = "ready";
     setMode("ready");
-  }, [resetGame, animate, menuFade, gameFade, notationFade]);
+  }, [resetGame, animate, menuFade, gameFade, notationFade, progressAnim]);
 
   const handleStop = useCallback(() => {
     if (modeRef.current === "menu") return;
@@ -231,6 +254,16 @@ function GameScreen() {
     modeRef.current = "ready";
     setMode("ready");
   }, [resetGame, animate, notationFade]);
+
+  // Keep the screen on while practising (auto-lock would end the session).
+  const playing = mode !== "menu";
+  useEffect(() => {
+    if (!playing) return;
+    activateKeepAwakeAsync("beatrep").catch(() => {});
+    return () => {
+      deactivateKeepAwake("beatrep").catch(() => {});
+    };
+  }, [playing]);
 
   // Leaving the app pauses audio (and with it the clock): end the session.
   useEffect(() => {
@@ -272,8 +305,6 @@ function GameScreen() {
     onBeat,
   });
 
-  // onTouchStart (not Pressable.onPress, which fires on finger *release* and
-  // ignores a second finger while the first is down).
   const handleTap = useCallback(() => {
     const m = modeRef.current;
     if (m !== "tap" && m !== "ready") return;
@@ -301,7 +332,11 @@ function GameScreen() {
   // Timeline taps: live taps for the bar in progress; otherwise (during the
   // ready bar) the previous attempt, coloured by hit/miss.
   const showingResult =
-    mode === "ready" && !scoring && liveTaps.length === 0 && lastResult !== null;
+    mode === "ready" &&
+    !scoring &&
+    liveTaps.length === 0 &&
+    lastResult !== null &&
+    lastResult.pattern === pattern;
   const timelineTaps = showingResult ? lastResult.taps : liveTaps;
 
   const circleLabel =
@@ -369,121 +404,126 @@ function GameScreen() {
           </Pressable>
         </View>
 
-        {/* Center content */}
-        <View style={styles.center}>
-          {pattern && (
-            <Animated.View style={{ opacity: notationFade }}>
-              <Notation pattern={pattern} width={NOTATION_W} color={C.text} />
-              {(mode === "ready" || mode === "tap") && (
-                <Timeline
-                  width={NOTATION_W}
-                  barDurationMs={BAR_MS}
-                  expectedMs={expectedOnsetsMs(pattern, BEAT_MS)}
-                  taps={timelineTaps}
-                  noteHit={showingResult ? lastResult.noteHit : undefined}
-                  tapHit={showingResult ? lastResult.tapHit : undefined}
-                  cursorProgress={cursorProgress}
-                  showExpectedCursor
-                  showTapsCursor={mode === "tap"}
-                  color={C.text}
-                  accentColor={C.accent}
-                  errorColor={C.error}
-                  dimColor={C.dim}
-                />
-              )}
-            </Animated.View>
-          )}
-
-          {lastResult && mode === "ready" && !scoring && (
-            <Text style={styles.resultDetail}>
-              <Text style={styles.resultScore}>{lastResult.score}%</Text>
-              {"  ·  "}
-              {lastResult.matched}/{lastResult.expected} hits
-              {lastResult.matched > 0 ? ` · ±${lastResult.avgErrorMs}ms` : ""}
-              {lastResult.extraTaps > 0
-                ? ` · ${lastResult.extraTaps} extra`
-                : ""}
-            </Text>
-          )}
-        </View>
-
-        {/* Tap circle */}
-        <View style={[styles.circleWrap, { paddingBottom: insets.bottom + 40 }]}>
-          <Animated.View
-            style={[
-              styles.circleBase,
-              { transform: [{ scale: circlePulse }] },
-            ]}
-          >
-            {/* Ripples */}
-            <View style={styles.rippleContainer} pointerEvents="none">
-              {ripples.map((r) => (
-                <Animated.View
-                  key={r.id}
-                  style={[
-                    styles.ripple,
-                    {
-                      opacity: r.anim.interpolate({
-                        inputRange: [0, 1],
-                        outputRange: [0.55, 0],
-                      }),
-                      transform: [
-                        {
-                          scale: r.anim.interpolate({
-                            inputRange: [0, 1],
-                            outputRange: [1, 1.9],
-                          }),
-                        },
-                      ],
-                    },
-                  ]}
-                />
-              ))}
-            </View>
-
-            <View style={[styles.circleLayer, styles.circleBg]} />
-
-            {mode === "ready" && (
-              <Svg
-                width={CIRCLE_SIZE}
-                height={CIRCLE_SIZE}
-                style={StyleSheet.absoluteFill}
-              >
-                <AnimatedSvgCircle
-                  cx={CIRCLE_SIZE / 2}
-                  cy={CIRCLE_SIZE / 2}
-                  r={ARC_R}
-                  stroke={C.accent}
-                  strokeWidth={2.5}
-                  fill="none"
-                  strokeDasharray={`${ARC_CIRCUMFERENCE}`}
-                  strokeDashoffset={arcOffset}
-                  strokeLinecap="round"
-                  rotation={-90}
-                  origin={`${CIRCLE_SIZE / 2}, ${CIRCLE_SIZE / 2}`}
-                />
-              </Svg>
+        {/* Everything below the top bar is the tap pad, so you can keep
+            your eyes on the notation. onTouchStart (not Pressable.onPress,
+            which fires on release and ignores a second finger). */}
+        <View style={styles.tapPad} onTouchStart={handleTap}>
+          <View style={styles.center}>
+            {pattern && (
+              <Animated.View style={{ opacity: notationFade }}>
+                <Notation pattern={pattern} width={NOTATION_W} color={C.text} />
+                {(mode === "ready" || mode === "tap") && (
+                  <Timeline
+                    width={NOTATION_W}
+                    barDurationMs={BAR_MS}
+                    expectedMs={expectedOnsetsMs(pattern, BEAT_MS)}
+                    taps={timelineTaps}
+                    noteHit={showingResult ? lastResult.noteHit : undefined}
+                    tapHit={showingResult ? lastResult.tapHit : undefined}
+                    cursorProgress={cursorProgress}
+                    showExpectedCursor
+                    showTapsCursor={mode === "tap"}
+                    color={C.text}
+                    accentColor={C.accent}
+                    errorColor={C.error}
+                    dimColor={C.dim}
+                  />
+                )}
+              </Animated.View>
             )}
 
+            {lastResult && mode === "ready" && !scoring && (
+              <Text style={styles.resultDetail}>
+                <Text style={styles.resultScore}>{lastResult.score}%</Text>
+                {"  ·  "}
+                {lastResult.matched}/{lastResult.expected} hits
+                {lastResult.matched > 0 ? ` · ±${lastResult.avgErrorMs}ms` : ""}
+                {lastResult.extraTaps > 0
+                  ? ` · ${lastResult.extraTaps} extra`
+                  : ""}
+                {lastResult.advanced ? "  ·  new pattern" : ""}
+              </Text>
+            )}
+          </View>
+
+          {/* Tap circle */}
+          <View style={[styles.circleWrap, { paddingBottom: insets.bottom + 40 }]}>
             <Animated.View
               style={[
-                styles.circleLayer,
-                styles.circleActive,
-                { opacity: circleActiveOpacity },
+                styles.circleBase,
+                { transform: [{ scale: circlePulse }] },
               ]}
-            />
+            >
+              {/* Ripples */}
+              <View style={styles.rippleContainer} pointerEvents="none">
+                {ripples.map((r) => (
+                  <Animated.View
+                    key={r.id}
+                    style={[
+                      styles.ripple,
+                      {
+                        opacity: r.anim.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: [0.55, 0],
+                        }),
+                        transform: [
+                          {
+                            scale: r.anim.interpolate({
+                              inputRange: [0, 1],
+                              outputRange: [1, 1.9],
+                            }),
+                          },
+                        ],
+                      },
+                    ]}
+                  />
+                ))}
+              </View>
 
-            <View onTouchStart={handleTap} style={styles.circleTouch}>
-              <Text
+              <View style={[styles.circleLayer, styles.circleBg]} />
+
+              {mode === "ready" && (
+                <Svg
+                  width={CIRCLE_SIZE}
+                  height={CIRCLE_SIZE}
+                  style={StyleSheet.absoluteFill}
+                >
+                  <AnimatedSvgCircle
+                    cx={CIRCLE_SIZE / 2}
+                    cy={CIRCLE_SIZE / 2}
+                    r={ARC_R}
+                    stroke={C.accent}
+                    strokeWidth={2.5}
+                    fill="none"
+                    strokeDasharray={`${ARC_CIRCUMFERENCE}`}
+                    strokeDashoffset={arcOffset}
+                    strokeLinecap="round"
+                    rotation={-90}
+                    origin={`${CIRCLE_SIZE / 2}, ${CIRCLE_SIZE / 2}`}
+                  />
+                </Svg>
+              )}
+
+              <Animated.View
                 style={[
-                  styles.circleText,
-                  (mode === "tap" || mode === "ready") && { color: C.accent },
+                  styles.circleLayer,
+                  styles.circleActive,
+                  { opacity: circleActiveOpacity },
                 ]}
-              >
-                {circleLabel}
-              </Text>
-            </View>
-          </Animated.View>
+              />
+
+              <View style={styles.circleTouch}>
+                <Text
+                  style={[
+                    styles.circleText,
+                    (mode === "tap" || mode === "ready") && { color: C.accent },
+                  ]}
+                >
+                  {circleLabel}
+                </Text>
+              </View>
+            </Animated.View>
+          </View>
         </View>
       </Animated.View>
     </View>
@@ -515,6 +555,9 @@ const styles = StyleSheet.create({
   },
   fill: {
     ...StyleSheet.absoluteFill,
+  },
+  tapPad: {
+    flex: 1,
   },
   center: {
     flex: 1,

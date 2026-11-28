@@ -85,3 +85,22 @@ and older Expo Go builds can't be installed on iOS. Upgraded with
 - `expo-doctor` 20/20, typecheck, 18 unit tests and the web e2e all pass.
 - The gitignored `ios/` folder (from an earlier prebuild) is still on SDK 54.
   Run `npx expo prebuild --clean` before the next native build.
+
+## 2026-11-28 — simpler practice loop
+
+Small interaction improvements, deliberately minimal:
+
+- **Tap anywhere.** Everything below the top bar is the tap pad, so you can
+  keep your eyes on the notation instead of aiming at the circle. The circle
+  is now just the visual (countdown, pulse, ripples).
+- **Auto-advance.** A round scoring ≥85% (`AUTO_ADVANCE_SCORE`) moves to a new
+  pattern without pressing Next. The result line says "new pattern". Below
+  85%, the same pattern repeats with your last attempt marked on the
+  timeline. Next still skips.
+- **Session average.** The progress bar averages every round since Start;
+  Next and auto-advance no longer reset it.
+- **Screen stays awake** while playing (`expo-keep-awake`). Previously
+  auto-lock paused the audio and ended the session.
+
+The e2e test covers tapping outside the circle, auto-advance, and Next
+keeping the average.
