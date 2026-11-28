@@ -32,7 +32,7 @@ npm test            # unit tests (node:test, no extra deps)
 End-to-end smoke test in headless Chrome (see header of `scripts/e2e-web.mjs`):
 
 ```sh
-npm install --no-save react-dom@19.1.0 react-native-web@~0.21.0 @expo/metro-runtime@~6.1.2
+npm install --no-save react-dom@19.3.0 react-native-web@^0.21.4
 npx expo export -p web --output-dir dist
 node scripts/e2e-web.mjs dist
 ```

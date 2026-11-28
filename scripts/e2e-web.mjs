@@ -2,7 +2,7 @@
 // via the DevTools protocol, with real audio-clock timing and touch events.
 //
 // Setup (web deps are not part of the app, so install them without saving):
-//   npm install --no-save react-dom@19.1.0 react-native-web@~0.21.0 @expo/metro-runtime@~6.1.2
+//   npm install --no-save react-dom@19.3.0 react-native-web@^0.21.4
 //   npx expo export -p web --output-dir dist
 //   node scripts/e2e-web.mjs [dist] [screenshotDir]
 //

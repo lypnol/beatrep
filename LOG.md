@@ -65,3 +65,23 @@ tested in three ways:
 7. **Haptics** on the downbeat (`expo-haptics`) for silent practice.
 8. **Use `nativeEvent.timestamp`** for taps, to remove JS-thread delay from tap times (needs mapping the native event clock to the audio clock).
 9. **Run the e2e in CI.** Promote the web deps to devDependencies and run `npm test` + `scripts/e2e-web.mjs` on each push.
+
+## 2026-11-28 — upgrade to Expo SDK 58
+
+Testing on a device failed: Expo Go on iOS only supports the latest SDK (58),
+and older Expo Go builds can't be installed on iOS. Upgraded with
+`npx expo install expo@~58` + `--fix`: React Native 0.81 → 0.88, React 19.3,
+`expo-audio` 1.1 → 58.
+
+- `expo-audio` now loops gaplessly by queueing copies of the item on an
+  `AVQueuePlayer`. `currentTime` still resets to 0 at each loop, so the clock's
+  wrap detection is unchanged. The small gap at each loop is gone.
+  `seekTo` is still async and `play` still sync, so the no-seek start remains
+  necessary.
+- Fixed fallout from the upgrade: `StyleSheet.absoluteFillObject` was removed;
+  `app.json` keys `edgeToEdgeEnabled`, `newArchEnabled` and top-level `splash`
+  were removed (splash moved to the `expo-splash-screen` plugin); added the
+  `expo-asset` peer dependency and an explicit `@types/node`.
+- `expo-doctor` 20/20, typecheck, 18 unit tests and the web e2e all pass.
+- The gitignored `ios/` folder (from an earlier prebuild) is still on SDK 54.
+  Run `npx expo prebuild --clean` before the next native build.
