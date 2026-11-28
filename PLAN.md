@@ -1,5 +1,9 @@
 # beatrep — rhythm practice app
 
+> Original build plan, kept for history. The implementation has since diverged
+> (e.g. pre-rendered click track as the clock, no separate score phase, SVG
+> notation). See `LOG.md` for the current state, fixes and next steps.
+
 A one-page React Native (Expo) app for musicians to practice rhythm patterns.
 Colors mirror the sibling `onetuner` project (dark theme `#0a0a0f` bg, `#4ade80` accent).
 
