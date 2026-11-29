@@ -218,9 +218,9 @@ export class Engine {
     const s =
       this.slots.find((x) => x.kind === "play" && t >= this.slotStartMs(x) - TAP_WINDOW_MS && t < this.slotEndMs(x));
     if (s) {
-      const list = this.slotTaps.get(s.id) ?? [];
-      list.push(t - this.slotStartMs(s));
-      this.slotTaps.set(s.id, list);
+      // New array each time: the memoised <Staff> only redraws when the
+      // taps prop changes identity.
+      this.slotTaps.set(s.id, [...(this.slotTaps.get(s.id) ?? []), t - this.slotStartMs(s)]);
     }
     this.version++;
   }

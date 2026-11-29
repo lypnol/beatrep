@@ -212,3 +212,9 @@ to the right bar. Bars are scored once their window closes.
    triplet rests.
 5. Haptic downbeat (`expo-haptics`).
 6. Landscape layout with 4-bar lines for longer reading.
+
+## Fix: only the first tap showed (device report)
+
+- Symptom: during a bar only the first tap appeared in the tap lane; later taps were invisible until the bar was scored.
+- Cause: `Engine.tap()` pushed into the existing per-bar taps array, and `<Staff>` is wrapped in `memo`, so the prop's identity only changed on the first tap and the staff never redrew for the rest. Scoring read `engine.taps`, so it was unaffected.
+- Fix: `tap()` now stores a new array every time. Added a regression test in `tests/engine.test.ts` (it fails without the fix). Unit tests (25) and the web e2e all pass.

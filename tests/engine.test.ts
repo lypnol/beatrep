@@ -135,3 +135,18 @@ test("late taps after the bar line still count for the last note", () => {
   e.finalize(8 * BEAT + 180);
   assert.equal(e.completedAttempts[0].result?.matched, 4);
 });
+
+test("live taps: every tap yields a new taps array (memoised Staff redraws)", () => {
+  const e = new Engine(cfg({}));
+  e.start(0);
+  run(e, 0, 4); // into the play bar (beats 4-7)
+  const seen: number[][] = [];
+  for (const ms of [0, 600, 1200]) {
+    e.tap(4 * BEAT + ms);
+    const row = e.rows(4 * BEAT + ms + 10).find((r) => r.state === "active")!;
+    seen.push(row.taps);
+  }
+  assert.deepEqual(seen.map((t) => t.length), [1, 2, 3]);
+  assert.notEqual(seen[0], seen[1]);
+  assert.notEqual(seen[1], seen[2]);
+});
